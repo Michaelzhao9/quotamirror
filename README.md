@@ -364,6 +364,15 @@ sum: …`, `against the deduped figure: …` or `against both transcript figures
 the aggregate ratios use, and `per_day_basis` / `by_model_basis` carry the same statement in
 `--json`.
 
+**A short day is short because records are missing, not because their tokens are.** The block
+divides each day's billed message count by the usage records the corpus holds for that day:
+`record rate 0.60 record(s) per billed message on the 16 exact day(s) (0.31..1.19) against 0.04
+(0.01..0.20) on the 11 short day(s)`. The exact days calibrate the rate; a short day below every
+rate an exact day produces reads `records_absent`, which puts the missing tokens on whole records
+the corpus does not hold. It does not explain why those records are absent, and the meter check's
+closing sentence keeps saying so. Days with no `messageCount` are counted and enter no rate —
+they are never a zero divisor.
+
 **A gap in one model can hide behind a gap in another.** Both axes above sum every model
 together, so a model the receipt counts twice as heavily and a model it counts half as heavily
 cancel and print as agreement. The same deciding days are therefore split by model name, with

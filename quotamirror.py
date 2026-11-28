@@ -6311,6 +6311,114 @@ def _witness_axis(billed_days, record_sum, floor, tol, unmeasured=()):
     return block
 
 
+def _median(values):
+    """Middle value of a non-empty list of numbers (callers here never pass none)."""
+    ordered = sorted(values)
+    middle = len(ordered) // 2
+    if len(ordered) % 2:
+        return ordered[middle]
+    return (ordered[middle - 1] + ordered[middle]) / 2
+
+
+def _record_presence_axis(witness_rows, billed_messages, records_by_day, tol):
+    """Is a short day short of records, or short of tokens inside its records?
+
+    The witness axis says how much of a day's bill its records hold. It cannot
+    say which of two very different things produced the difference:
+
+    * the corpus holds the day's records and each covers fewer tokens than the
+      bill - a counting difference between the two stores;
+    * the corpus holds only some of the day's records, each an ordinary one -
+      whole records are absent.
+
+    The receipt states its own message count per day, so both sides give a rate:
+    usage records held per billed message. Days whose token totals agree exactly
+    are the calibration - there the two stores are reading the same records, so
+    whatever rate they produce is the rate this corpus and this message table
+    produce for the same work. A short day below every rate an exact day
+    produces is missing records; one inside that range is not.
+
+    Message counts are not API calls (the receipt counts more than one message
+    per record), so the absolute rate is not 1 and is never read as a share. A
+    day with no message count is counted, never divided by zero.
+    """
+    block = {
+        "available": False,
+        "verdict": "not_measured",
+        "exact_days": 0,
+        "short_days": 0,
+        "absent_days": 0,
+        "exact_rate": None,
+        "exact_low": None,
+        "exact_high": None,
+        "short_rate": None,
+        "short_low": None,
+        "short_high": None,
+        "days_without_message_count": 0,
+        "tolerance": tol,
+        "reason": None,
+    }
+    messages = billed_messages or {}
+    records = records_by_day or {}
+    exact, short, absent, unrated = [], [], 0, []
+    for row in witness_rows or []:
+        state = row.get("state")
+        if state == "absent":
+            absent += 1
+            continue
+        if state not in ("exact", "remnant"):
+            continue
+        day = row.get("day")
+        count = messages.get(day)
+        if not count:
+            # A day with no message count has no denominator. Treating the
+            # missing count as zero would print a rate of zero records per
+            # message, which is a claim where there is no measurement.
+            unrated.append(day)
+            continue
+        present = int(records.get(day, 0) or 0)
+        rate = present / int(count)
+        (exact if state == "exact" else short).append(rate)
+    block["absent_days"] = absent
+    block["days_without_message_count"] = len(unrated)
+    block["exact_days"] = len(exact)
+    block["short_days"] = len(short)
+    if not exact:
+        block["reason"] = (
+            "no billed day both holds records and states a message count, so the rate the "
+            "corpus produces for an agreeing day is not measured"
+        )
+        return block
+    block["exact_rate"] = round(_median(exact), 4)
+    block["exact_low"] = round(min(exact), 4)
+    block["exact_high"] = round(max(exact), 4)
+    if not short:
+        if unrated:
+            block["reason"] = (
+                f"{len(unrated)} day(s) hold records while the receipt bills more than they "
+                "hold, and state no message count, so no short day can be rated"
+            )
+            return block
+        block["available"] = True
+        block["verdict"] = "no_short_day"
+        block["reason"] = (
+            "every billed day that holds records agrees with the receipt, so no short day's "
+            "record count is left to weigh"
+        )
+        return block
+    block["short_rate"] = round(_median(short), 4)
+    block["short_low"] = round(min(short), 4)
+    block["short_high"] = round(max(short), 4)
+    block["available"] = True
+    if block["short_rate"] < block["exact_low"]:
+        block["verdict"] = "records_absent"
+    elif block["short_rate"] >= block["exact_low"]:
+        block["verdict"] = "records_present"
+    else:
+        block["verdict"] = "not_measured"
+    return block
+
+
 def _evidence_block():
     """Defaults for the meter check's evidence split (see `_evidence_split`)."""
     return {
@@ -6457,6 +6565,8 @@ def _quiet_meter_check(
     billed_by_model=None,
     transcript_by_model=None,
     reading=None,
+    billed_messages=None,
+    records_by_day=None,
 ):
     """Do the two token meters count the same thing, or only the same days?
 
@@ -6503,6 +6613,9 @@ def _quiet_meter_check(
         billed_days, transcript_written, floor, tol, written_unknown
     )
     block["replay"] = _replay_axis(witness_rows, transcript_days)
+    block["record_presence"] = _record_presence_axis(
+        witness_rows, billed_messages, records_by_day, tol
+    )
     block["reading"] = _reading_axis(reading, witness_rows)
     if not billed_days:
         block["verdict"] = "no_token_meter"
@@ -6590,10 +6703,23 @@ def _quiet_meter_check(
         )
     else:
         block["verdict"] = "neither"
-        block["reason"] = (
-            "neither transcript figure is within tolerance of the receipt, so repeated writes do "
-            "not account for the gap on their own and the remainder is not explained here"
-        )
+        presence = block.get("record_presence") or {}
+        if presence.get("verdict") == "records_absent":
+            # The record rate row already located the remainder on records the
+            # corpus does not hold, so this sentence may not say the remainder is
+            # unexplained. What it may - and must - say is that the cause is not
+            # answered here, because it is not.
+            block["reason"] = (
+                "neither transcript figure is within tolerance of the receipt, so repeated writes "
+                "do not account for the gap on their own: the record rate row locates the remainder "
+                "on records the corpus does not hold, and why those records are absent is not "
+                "answered here"
+            )
+        else:
+            block["reason"] = (
+                "neither transcript figure is within tolerance of the receipt, so repeated writes "
+                "do not account for the gap on their own and the remainder is not explained here"
+            )
 
     # The two sums above are taken over the same days, which is weaker than it
     # looks: a receipt-heavy day and a transcript-heavy day can cancel exactly,
@@ -6833,6 +6959,8 @@ def _quiet_days(cache, scan, min_tokens=None, tolerance=None):
             billed_by_model,
             transcript_by_model,
             reading=reading,
+            billed_messages=activity,
+            records_by_day=day_records,
         ),
         "rows": [],
     }
@@ -6916,6 +7044,8 @@ def _quiet_days(cache, scan, min_tokens=None, tolerance=None):
         billed_by_model,
         transcript_by_model,
         reading=reading,
+        billed_messages=activity,
+        records_by_day=day_records,
     )
     rows = []
     day = start
@@ -7037,6 +7167,41 @@ def _quiet_days(cache, scan, min_tokens=None, tolerance=None):
             "is left to explain"
         )
     return payload
+
+
+def _record_presence_line(block):
+    """The row that says whether a short day is missing records or missing tokens."""
+    if not block:
+        return None
+    if not block.get("available") or block.get("short_rate") is None:
+        reason = block.get("reason") or "no rate to weigh"
+        return f"    record rate  not measured -- {reason}"
+    line = (
+        f"    record rate  {block['exact_rate']:.2f} record(s) per billed message on the "
+        f"{block['exact_days']} exact day(s) ({block['exact_low']:.2f}.."
+        f"{block['exact_high']:.2f}) against {block['short_rate']:.2f} "
+        f"({block['short_low']:.2f}..{block['short_high']:.2f}) on the "
+        f"{block['short_days']} short day(s)"
+    )
+    if block.get("absent_days"):
+        line += f" | {block['absent_days']} day(s) bill with no record at all and enter no rate"
+    if block.get("days_without_message_count"):
+        line += (
+            f" | {block['days_without_message_count']} day(s) state no message count "
+            "and enter no rate"
+        )
+    if block["verdict"] == "records_absent":
+        line += (
+            " -- below every rate an exact day produces, so whole records are absent and "
+            "the missing tokens sit on records this corpus does not hold"
+        )
+    elif block["verdict"] == "records_present":
+        line += (
+            " -- inside the exact days' own range, so the short days hold the records their "
+            "bills imply and the difference is in what those records carry"
+        )
+    line += f" -- {block['verdict']}"
+    return line
 
 
 def _carries_figure(token):
@@ -7458,6 +7623,13 @@ def render_quiet(payload):
                         f"hold dedupe away ({short['share']:.1%}) -- a rate over the records "
                         f"present, not a share of the {_fmt(short['billed_tokens'])} they bill"
                     )
+            presence_line = _record_presence_line(block.get("record_presence"))
+            if presence_line:
+                # The witness line says how much a short day's records hold. This
+                # one says whether the day is missing records or missing tokens
+                # inside the records it holds - two findings that read the same
+                # amount on the screen above.
+                lines.append(presence_line)
 
     lines.append(f"  meter check: {block.get('verdict')} -- {block.get('reason')}")
     outside_row = (
