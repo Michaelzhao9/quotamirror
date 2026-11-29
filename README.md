@@ -709,6 +709,40 @@ transcript`, 76 columns on the corpus that used to be 91). What it cannot do: a 
 the screen still occupies more than one line, and a token longer than the screen is printed whole
 rather than truncated.
 
+**One counter both stores write as an integer needs no denominator.** Every axis above divides
+the bill by the records that survive and then argues about the quotient, so a corpus missing 45% of
+its records can only ever support a *close enough* day. The receipt also states `toolCallCount` per
+day, and the corpus holds the `tool_use` blocks that count was written from — two integers with no
+denominator between them. Since 0.71.0 the `settlement` row puts every billed day in exactly one
+group: `complete` (the corpus holds every call the receipt counted), `partial` (some of them),
+`absent` (none: 0 == 0 is never called complete), `over` (the corpus holds more than was written,
+which cannot be true of the same unit) and `no count` (the receipt states no call for the day). The
+group lines print billed and recorded tokens and add back to the receipt's own day table, and
+`settled` requires a complete day *above the floor* whose bill also matches:
+
+```
+  settlement    16 of 38 day(s) settled: every tool call the receipt counted is
+                in the corpus and the bill matches
+  settlement    complete 17 day(s): 7,055,251,166 billed, 7,055,251,166 recorded
+  settlement    partial 11 day(s): 18,463,087,709 billed, 1,421,824,961 recorded
+  settlement    absent 9 day(s): 11,170,277,057 billed, no record at all
+  settlement    no count 1 day(s): 257,326 billed, the receipt counts no tool call
+  settlement    1 complete day below the floor cannot settle anything
+  settlement    capture_settles_gap: every captured day matches its records to
+                the token, and the whole remaining gap sits on days the corpus
+                holds only part of, or none of
+```
+
+Those four groups sum to 36,688,873,258 — the day table's own total, to the token. The row exists
+because it makes the 3.01x factor falsifiable instead of mysterious: on the days where the corpus
+holds every call, the bill equals the record sum exactly (a residual gap of 0), so the whole
+shortfall sits on days the corpus holds part of or none of. If a complete day ever missed its own
+record sum, the verdict becomes `capture_contradicted` and says so by name — that would mean the
+day table is not a count of written records and every quotient above it is arithmetic on an
+assumption that had just failed. The axis also closed a simpler hypothesis: the widest short day,
+2026-10-09, is not a midnight-boundary artifact — it holds a single transcript spanning two UTC
+days and 16.8M tokens against a 3.1B bill, and 53 messages against the receipt's 7,227.
+
 ### `capture` — was a day with no transcript captured or never written?
 
 ```bash

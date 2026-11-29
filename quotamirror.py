@@ -4146,6 +4146,25 @@ def _head_hash(path, limit=HEAD_PREFIX_BYTES):
         return hashlib.sha256(handle.read(int(limit))).hexdigest()[:16]
 
 
+def _tool_use_count(record):
+    """How many tool_use blocks one assistant record carries.
+
+    Only the block type is read: the arguments are the user's work, and this
+    count exists to be an integer both stores write, not to describe the work.
+    """
+    message = record.get("message")
+    if not isinstance(message, dict):
+        return 0
+    content = message.get("content")
+    if not isinstance(content, list):
+        return 0
+    return sum(
+        1
+        for block in content
+        if isinstance(block, dict) and block.get("type") == "tool_use"
+    )
+
+
 def scan_usage(root, max_files=None, manifest=False):
     """Read the Claude transcript corpus once: one merge rule, one set of counts.
 
@@ -4168,6 +4187,8 @@ def scan_usage(root, max_files=None, manifest=False):
     content_parts = []
     file_facts = []
     day_files = {}
+    day_tools = {}
+    day_raw_tokens = {}
     skipped_lines = 0
     records = 0
     naive_tokens = 0
@@ -4204,16 +4225,27 @@ def scan_usage(root, max_files=None, manifest=False):
             )
         with handle:
             for line in handle:
-                if '"usage"' not in line:
+                has_usage = '"usage"' in line
+                if not has_usage and '"tool_use"' not in line:
                     continue
                 try:
                     record = json.loads(line)
                 except json.JSONDecodeError:
-                    skipped_lines += 1
+                    if has_usage:
+                        skipped_lines += 1
                     continue
                 if not isinstance(record, dict):
-                    skipped_lines += 1
+                    if has_usage:
+                        skipped_lines += 1
                     continue
+                day = _record_day(record)
+                tool_uses = _tool_use_count(record)
+                if tool_uses and day:
+                    # Counted as written, not deduped: the receipt's own
+                    # `toolCallCount` counts every record it was handed, and
+                    # deduping here would make a day the two stores agree on
+                    # read as a day the corpus only half-holds.
+                    day_tools[day] = day_tools.get(day, 0) + tool_uses
                 parsed = _usage_record(record)
                 if parsed is None:
                     continue
@@ -4223,10 +4255,13 @@ def scan_usage(root, max_files=None, manifest=False):
                 model = model if isinstance(model, str) and model else "unknown"
                 records += 1
                 naive_tokens += sum(tokens.values())
-                day = _record_day(record)
                 if day:
                     timed += 1
                     day_files.setdefault(day, set()).add(str(path))
+                    # Every usage record under its own timestamp's day, so the
+                    # day table's unit is a record sum and not the earliest-day
+                    # merge used for the message counts below.
+                    day_raw_tokens[day] = day_raw_tokens.get(day, 0) + sum(tokens.values())
                 else:
                     untimed += 1
                 key = f"id:{message_id}" if message_id else f"uuid:{record.get('uuid') or len(order)}"
@@ -4315,6 +4350,8 @@ def scan_usage(root, max_files=None, manifest=False):
         "content_digest": hashlib.sha256("\n".join(sorted(content_parts)).encode("utf-8")).hexdigest()[:12],
         "content_basis": "file bytes",
         "day_files": {day: len(paths) for day, paths in day_files.items()},
+        "tools_by_day": day_tools,
+        "raw_tokens_by_day": day_raw_tokens,
         "skipped_lines": skipped_lines,
         "records": records,
         "messages": len(order),
@@ -4585,6 +4622,28 @@ def _receipt_day_table(cache):
     return table
 
 
+def _receipt_tool_table(cache):
+    """The receipt's own per-day tool-call counts, keyed by date.
+
+    A day whose row carries no integer `toolCallCount` is left out rather than
+    read as zero: "the receipt did not count calls" and "the receipt counted no
+    calls" are different statements, and only the second one can be compared
+    with a corpus that holds none.
+    """
+    table = {}
+    for row in cache.get("dailyActivity") or []:
+        if not isinstance(row, dict):
+            continue
+        day = _day_of(row.get("date"))
+        if day is None:
+            continue
+        value = row.get("toolCallCount")
+        if isinstance(value, bool) or not isinstance(value, int):
+            continue
+        table[day] = value
+    return table
+
+
 def _receipt_token_table(cache):
     """The receipt's own per-day token totals, keyed by date.
 
@@ -4761,6 +4820,197 @@ def _model_axis(billed_by_model, transcript_by_model, deciding, tol):
 
 
 CELL_BUCKETS = ("matched", "short", "over", "no_day", "no_model")
+
+
+CAPTURE_STATES = ("complete", "partial", "absent", "over", "no_count")
+
+
+def capture_settlement(billed_days, receipt_tools, receipt_days, scan_tools,
+                       scan_raw_tokens, floor, tol):
+    """Did the corpus hold every record the day table is a sum of?
+
+    Every other axis divides the bill by what survives and argues about the
+    quotient. One counter both stores write as an integer needs no denominator:
+    the receipt states `toolCallCount` per day, and the corpus holds the
+    tool_use blocks it was written from. On this machine the two agree to the
+    call on whole days, so a day can be called captured rather than close.
+
+    That makes the shortfall falsifiable. If a day holds every tool call the
+    receipt counted and its bill still differs from the record sum, then the day
+    table is not a count of written records and nothing built on that assumption
+    survives. This axis states that case by name instead of assuming it away.
+
+    A day the corpus holds nothing of is `absent`, never `complete`: 0 == 0 is
+    the arithmetic identity that would read as a perfect match. A day the
+    receipt did not count is `no_count`, and a corpus holding MORE calls than
+    the receipt counted is `over` - both are counted and neither votes.
+    """
+    block = {
+        "available": False,
+        "verdict": "not_measured",
+        "tolerance": tol,
+        "min_tokens": floor,
+        "days": [],
+        "counts": {state: 0 for state in CAPTURE_STATES},
+        "totals": {
+            state: {"days": 0, "billed": 0, "record": 0, "gap": 0}
+            for state in CAPTURE_STATES
+        },
+        "settled_days": 0,
+        "contradicted": [],
+        "days_below_floor": 0,
+        "receipt_tokens": 0,
+        "corpus_tokens": 0,
+        "gap": 0,
+        "gap_above_floor": 0,
+        "biggest_gap": None,
+        "reason": None,
+    }
+    if not billed_days:
+        block["reason"] = (
+            "this receipt carries no per-day token table, so there is no day a capture count "
+            "could settle"
+        )
+        return block
+    if not receipt_days:
+        block["reason"] = (
+            "this receipt carries no dailyActivity row, so it counts no tool calls for any day"
+        )
+        return block
+    if not (scan_tools or scan_raw_tokens):
+        block["reason"] = (
+            "no transcript on this machine holds a usage record, so no day can be checked for "
+            "the tool calls the receipt counted"
+        )
+        return block
+    block["available"] = True
+
+    # The receipt's tables are keyed by date and the scan's by the string the
+    # transcript wrote. Normalising both here means a key mismatch can never
+    # read as a day the corpus holds nothing of.
+    scan_tokens_by_day = {}
+    for key, value in (scan_raw_tokens or {}).items():
+        normal = _day_of(key)
+        if normal is not None:
+            scan_tokens_by_day[normal] = int(value or 0)
+    scan_calls_by_day = {}
+    for key, value in (scan_tools or {}).items():
+        normal = _day_of(key)
+        if normal is not None:
+            scan_calls_by_day[normal] = int(value or 0)
+    receipt_calls_by_day = {}
+    for key, value in (receipt_tools or {}).items():
+        normal = _day_of(key)
+        if normal is not None:
+            receipt_calls_by_day[normal] = int(value)
+
+    complete_rows, partial_rows = [], []
+    biggest = None
+    for day in sorted(billed_days):
+        billed = int(billed_days.get(day) or 0)
+        if not billed:
+            # A day the token table states as zero makes no claim about spend.
+            continue
+        record = scan_tokens_by_day.get(day, 0)
+        corpus_calls = scan_calls_by_day.get(day, 0)
+        receipt_calls = receipt_calls_by_day.get(day)
+        gap = billed - record
+        if receipt_calls is None or receipt_calls <= 0:
+            # The receipt states nothing about this day's calls (missing row or
+            # a zero count), so the day has no counter on the other side.
+            state, share = "no_count", None
+        elif corpus_calls == 0:
+            state, share = "absent", 0.0
+        elif corpus_calls > receipt_calls:
+            state, share = "over", round(corpus_calls / receipt_calls, 3)
+        elif corpus_calls == receipt_calls:
+            state, share = "complete", 1.0
+        else:
+            state, share = "partial", round(corpus_calls / receipt_calls, 3)
+        above_floor = billed >= floor
+        settled = state == "complete" and above_floor and _within(billed, record, tol)
+        row = {
+            "day": str(day),
+            "state": state,
+            "share": share,
+            "receipt_tool_calls": receipt_calls,
+            "corpus_tool_calls": corpus_calls,
+            "billed": billed,
+            "record": record,
+            "gap": gap,
+            "above_floor": above_floor,
+            "settled": settled,
+        }
+        block["days"].append(row)
+        block["counts"][state] += 1
+        group = block["totals"][state]
+        group["days"] += 1
+        group["billed"] += billed
+        group["record"] += record
+        group["gap"] += gap
+        block["receipt_tokens"] += billed
+        block["corpus_tokens"] += record
+        block["gap"] += gap
+        if above_floor:
+            block["gap_above_floor"] += gap
+        else:
+            block["days_below_floor"] += 1
+        if state == "complete":
+            if above_floor:
+                complete_rows.append(row)
+            if settled:
+                block["settled_days"] += 1
+            elif above_floor:
+                block["contradicted"].append(
+                    {"day": str(day), "billed": billed, "record": record, "gap": gap}
+                )
+        if state == "partial" and above_floor:
+            partial_rows.append(row)
+        if biggest is None or gap > biggest["gap"]:
+            biggest = {
+                "day": str(day),
+                "state": state,
+                "billed": billed,
+                "record": record,
+                "gap": gap,
+            }
+    block["biggest_gap"] = biggest
+
+    if block["contradicted"]:
+        block["verdict"] = "capture_contradicted"
+        block["reason"] = (
+            f"{len(block['contradicted'])} captured day(s) hold every tool call the receipt "
+            "counted and still differ from their records, so the day table is not a count of "
+            "written records"
+        )
+    elif not complete_rows:
+        block["verdict"] = "no_complete_day"
+        # The floor is only mentioned when a day actually sits below it: a
+        # sentence about a threshold nothing failed says nothing.
+        where = "above the floor " if block["days_below_floor"] else ""
+        block["reason"] = (
+            f"no day {where}holds every tool call the receipt counted, so no day is "
+            "captured and no day can settle this question"
+        )
+    elif block["gap_above_floor"] == 0:
+        block["verdict"] = "no_gap"
+        block["reason"] = (
+            "every captured day matches its records and no day"
+            + (" above the floor" if block["days_below_floor"] else "")
+            + " is missing any tokens, so there is no spend to place"
+        )
+    else:
+        block["verdict"] = "capture_settles_gap"
+        block["reason"] = (
+            "every captured day matches its records to the token, and the whole remaining gap "
+            "sits on days the corpus holds only part of, or none of"
+        )
+        if partial_rows and block["counts"]["absent"] == 0:
+            block["reason"] = (
+                "every captured day matches its records to the token, and the whole remaining "
+                "gap sits on days the corpus holds only part of"
+            )
+    return block
 
 
 def cell_axis(billed_by_model, record_cells, deduped_cells, floor, tol):
@@ -6725,6 +6975,9 @@ def _quiet_meter_check(
     billed_messages=None,
     records_by_day=None,
     record_cells=None,
+    receipt_tools=None,
+    tools_by_day=None,
+    raw_tokens_by_day=None,
 ):
     """Do the two token meters count the same thing, or only the same days?
 
@@ -6777,6 +7030,15 @@ def _quiet_meter_check(
     block["reading"] = _reading_axis(reading, witness_rows)
     block["cells"] = cell_axis(
         billed_by_model or {}, record_cells or {}, transcript_by_model or {}, floor, tol
+    )
+    block["settlement"] = capture_settlement(
+        billed_days or {},
+        receipt_tools or {},
+        billed_messages or {},
+        tools_by_day or {},
+        raw_tokens_by_day or {},
+        floor,
+        tol,
     )
     if not billed_days:
         block["verdict"] = "no_token_meter"
@@ -7028,6 +7290,9 @@ def _quiet_days(cache, scan, min_tokens=None, tolerance=None):
     activity = _receipt_day_table(cache)
     billed_days = _receipt_token_table(cache)
     billed_by_model = _receipt_model_table(cache)
+    receipt_tools = _receipt_tool_table(cache)
+    scan_tools = (scan or {}).get("tools_by_day") or {}
+    scan_raw_tokens = (scan or {}).get("raw_tokens_by_day") or {}
     floor, tol = _floor(min_tokens, tolerance)
     transcript_days = {}
     transcript_written = {}
@@ -7136,6 +7401,9 @@ def _quiet_days(cache, scan, min_tokens=None, tolerance=None):
             billed_messages=activity,
             records_by_day=day_records,
             record_cells=transcript_cells,
+            receipt_tools=receipt_tools,
+            tools_by_day=scan_tools,
+            raw_tokens_by_day=scan_raw_tokens,
         ),
         "rows": [],
     }
@@ -7222,6 +7490,9 @@ def _quiet_days(cache, scan, min_tokens=None, tolerance=None):
         billed_messages=activity,
         records_by_day=day_records,
         record_cells=transcript_cells,
+        receipt_tools=receipt_tools,
+        tools_by_day=scan_tools,
+        raw_tokens_by_day=scan_raw_tokens,
     )
     rows = []
     day = start
@@ -7845,6 +8116,7 @@ def render_quiet(payload):
                 # amount on the screen above.
                 lines.append(presence_line)
             lines.extend(_capture_line(block.get("capture")))
+            lines.extend(_settlement_lines(block.get("settlement")))
 
     lines.append(f"  meter check: {block.get('verdict')} -- {block.get('reason')}")
     outside_row = (
@@ -9010,6 +9282,80 @@ def _capture_line(block):
             "no transcript at all -- prompt_unbacked",
         )
     return ["  capture    every prompt day holds a transcript -- no_hole"]
+
+
+def _settlement_lines(block):
+    """The one row on this screen with no denominator in it.
+
+    Every other axis divides the bill by the records that survive and argues
+    about the quotient. This one counts tool calls on both sides - the receipt
+    states `toolCallCount` per day, the corpus holds the tool_use blocks - so a
+    whole day either holds every call or does not, and the groups can be added
+    back to the receipt's own day table.
+
+    The groups are printed in full because their sum is the claim: if the
+    captured days' gaps are zero and the whole bill still exceeds the record
+    sum, the excess sits only on days the corpus holds part of or none of, and
+    the reader can check that by adding the group lines.
+    """
+    if not block or not block.get("available"):
+        return []
+    totals = block["totals"]
+    total_days = len(block["days"])
+    prefix = "  settlement   "
+    lines = _wrap(
+        prefix,
+        f"{block['settled_days']} of {total_days} day(s) settled: every tool call the "
+        "receipt counted is in the corpus and the bill matches",
+    )
+    for state, word in (
+        ("complete", "complete"),
+        ("partial", "partial"),
+        ("absent", "absent"),
+        ("over", "over"),
+        ("no_count", "no count"),
+    ):
+        group = totals[state]
+        if not group["days"]:
+            continue
+        if state == "absent":
+            held = "no record at all"
+        elif state == "no_count":
+            held = "the receipt counts no tool call"
+        else:
+            held = f"{_fmt(group['record'])} recorded"
+        lines.extend(
+            _wrap(
+                prefix,
+                f"{word} {group['days']} day(s): {_fmt(group['billed'])} billed, "
+                f"{held}",
+            )
+        )
+    if block["contradicted"]:
+        # A day can hold every call and still miss its own record sum. That is
+        # the case this axis exists to expose, so it is never left to the
+        # verdict line alone.
+        worst = block["contradicted"][0]
+        lines.extend(
+            _wrap(
+                prefix,
+                f"{len(block['contradicted'])} complete day(s) still differ from their "
+                f"records, widest {worst['day']} {_fmt(worst['gap'])} token(s)",
+            )
+        )
+    under = totals["complete"]["days"] - block["settled_days"] - len(block["contradicted"])
+    if under > 0:
+        # The two rows above say "N settled" and "complete M+1"; without this
+        # one they disagree one line apart over a day that is simply too small.
+        lines.extend(
+            _wrap(
+                prefix,
+                f"{under} complete day{'s' if under > 1 else ''} below the floor cannot "
+                "settle anything",
+            )
+        )
+    lines.extend(_wrap(prefix, f"{block['verdict']}: {block['reason']}"))
+    return lines
 
 
 def _capture_clause(block):
