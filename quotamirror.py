@@ -9284,6 +9284,29 @@ def _capture_line(block):
     return ["  capture    every prompt day holds a transcript -- no_hole"]
 
 
+def _partial_share_line(block):
+    """Both losses of a partial capture, as shares, in one sentence.
+
+    The group row above prints how many tokens a partial day billed and how many
+    the corpus recorded. It does not say that the calls are missing in a
+    different proportion than the tokens, so a reader can easily carry one share
+    over to the other. This line prints both against their own denominator.
+    """
+    rows = [row for row in block.get("days") or [] if row.get("state") == "partial"]
+    receipt_calls = sum(int(row.get("receipt_tool_calls") or 0) for row in rows)
+    corpus_calls = sum(int(row.get("corpus_tool_calls") or 0) for row in rows)
+    billed = (block.get("totals") or {}).get("partial", {}).get("billed") or 0
+    record = (block.get("totals") or {}).get("partial", {}).get("record") or 0
+    if not rows or not receipt_calls or not billed:
+        # No denominator on one side means no share to state, and a "0.0%"
+        # invented here would read as a measured zero.
+        return None
+    return (
+        f"the {len(rows)} partial day(s) hold {corpus_calls / receipt_calls:.1%} of the calls "
+        f"the receipt counted and {record / billed:.1%} of their bill"
+    )
+
+
 def _settlement_lines(block):
     """The one row on this screen with no denominator in it.
 
@@ -9331,6 +9354,13 @@ def _settlement_lines(block):
                 f"{held}",
             )
         )
+        if state == "partial":
+            # A partial day is short of records AND short of tokens, and the two
+            # shortfalls are not the same number. Printing only the amounts lets
+            # a reader carry the call share into the bill.
+            share_line = _partial_share_line(block)
+            if share_line:
+                lines.extend(_wrap(prefix, share_line))
     if block["contradicted"]:
         # A day can hold every call and still miss its own record sum. That is
         # the case this axis exists to expose, so it is never left to the

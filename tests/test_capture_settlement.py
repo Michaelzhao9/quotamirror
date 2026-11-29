@@ -340,3 +340,49 @@ def test_settlement_without_transcripts_is_not_measured(tmp_path):
     # No transcript was read, so there is no fraction of anything to state.
     # The day table's own total is still printed; the settlement row is not.
     assert "settlement" not in screen
+
+
+def test_partial_days_state_call_coverage_beside_their_token_share(tmp_path):
+    # "partial" carries two different losses: records that are missing and
+    # tokens that are missing. If the two shares are not printed side by side,
+    # the screen lets a reader assume calls and tokens went missing together.
+    scan = scan_of(
+        tmp_path,
+        [
+            usage_line("m1", "2026-05-04T10:00:00Z", 500, tool_uses=10),
+            usage_line("m2", "2026-05-05T10:00:00Z", 200, tool_uses=4),
+        ],
+    )
+    payload = quotamirror.quiet_days(
+        cache_with(
+            [("2026-05-04", 500), ("2026-05-05", 800)],
+            {"2026-05-04": 10, "2026-05-05": 10},
+        ),
+        scan,
+        min_tokens=0,
+    )
+    # The sentence wraps across the indent column, so the whole screen is joined
+    # before the phrases are looked for.
+    text = " ".join(quotamirror.render_quiet(payload).splitlines())
+    text = " ".join(text.split())
+    # 4 of 10 calls captured, 200 of 800 tokens recorded: the call loss is 60%
+    # and the token loss is 75%, so the row must not present one as the other.
+    assert "40.0% of the calls the receipt counted" in text
+    assert "25.0% of their bill" in text
+
+
+def test_a_corpus_with_no_partial_day_states_no_call_share(tmp_path):
+    scan = scan_of(
+        tmp_path,
+        [usage_line("m1", "2026-05-04T10:00:00Z", 500, tool_uses=10)],
+    )
+    payload = quotamirror.quiet_days(
+        cache_with([("2026-05-04", 500)], {"2026-05-04": 10}),
+        scan,
+        min_tokens=0,
+    )
+    text = " ".join(
+        line for line in quotamirror.render_quiet(payload).splitlines() if "settlement" in line
+    )
+    assert "1 of 1 day(s) settled" in text
+    assert "of the calls the receipt counted" not in text

@@ -743,6 +743,15 @@ assumption that had just failed. The axis also closed a simpler hypothesis: the 
 2026-10-09, is not a midnight-boundary artifact — it holds a single transcript spanning two UTC
 days and 16.8M tokens against a 3.1B bill, and 53 messages against the receipt's 7,227.
 
+Since 0.72.0 the `partial` group prints both of its losses against their own denominators, because
+they are not the same quantity: how many of the receipt's calls the corpus holds, and how much of
+the day's bill the records account for. On this corpus the 11 partial days hold 9.6% of the calls
+the receipt counted and 7.7% of their bill — a per-call ratio of 0.805 inside the captured part,
+which is the same as saying the *missing* calls carry 1.02x the tokens per call of the ones
+present. So on partial days the token loss tracks the call loss almost exactly: what is missing is
+records, not a heavier model hiding behind the same call count. The pairwise ratio is only printed
+as two shares; a single number here would be a quotient over a denominator the reader cannot see.
+
 ### `capture` — was a day with no transcript captured or never written?
 
 ```bash
