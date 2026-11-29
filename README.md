@@ -369,9 +369,11 @@ divides each day's billed message count by the usage records the corpus holds fo
 `record rate 0.60 record(s) per billed message on the 16 exact day(s) (0.31..1.19) against 0.04
 (0.01..0.20) on the 11 short day(s)`. The exact days calibrate the rate; a short day below every
 rate an exact day produces reads `records_absent`, which puts the missing tokens on whole records
-the corpus does not hold. It does not explain why those records are absent, and the meter check's
-closing sentence keeps saying so. Days with no `messageCount` are counted and enter no rate —
-they are never a zero divisor.
+the corpus does not hold. It does not explain why those records are absent — until 0.69.0 the
+meter check's closing sentence said so while a `capture` row underneath named the removed days,
+and the two lines contradicted each other; the sentence now reads the census's finding when the
+census can measure one, and keeps the old words when it cannot. Days with no `messageCount` are
+counted and enter no rate — they are never a zero divisor.
 
 **A gap in one model can hide behind a gap in another.** Both axes above sum every model
 together, so a model the receipt counts twice as heavily and a model it counts half as heavily
@@ -682,6 +684,45 @@ per-day billed row states its own figure in one line (`991,588,155 token(s) bill
 transcript`, 76 columns on the corpus that used to be 91). What it cannot do: a row longer than
 the screen still occupies more than one line, and a token longer than the screen is printed whole
 rather than truncated.
+
+### `capture` — was a day with no transcript captured or never written?
+
+```bash
+python3 quotamirror.py capture
+python3 quotamirror.py capture --json
+python3 quotamirror.py capture --projects ~/.claude/projects --history ~/.claude/history.jsonl
+```
+
+`quiet` can say that a billed day holds no record. It cannot say whether that day's transcript
+was ever written: inside one store a cleaned-up day and a day with no work leave the same shape.
+A second local store survives that cleanup — the prompt history records the prompts a person
+typed and the project each was typed in — so every project directory with prompts is compared
+against the days its own transcripts cover:
+
+- `hole` — the directory holds transcripts on other days and prompts on days it does not cover.
+  The join is calibrated inside that directory, so those days were captured and then removed,
+  not never written;
+- `no_records` — prompts and no transcript at all: work is evidenced and nothing survives to say
+  how much of it was written;
+- `covered` — every prompt day holds a transcript.
+
+A directory name that matches nothing on disk is still reported: a join that fails is a finding,
+and dropping it would make the census look clean. The row also counts the receipt's billed days
+that hold no record at all, split by whether a prompt was typed that day or none was.
+
+```
+  capture    12 of 14 prompt day(s) in ~/work/api hold no transcript while 2 do,
+             so those days were captured and removed
+```
+
+What it does not answer is who removed them. Cleanup, rotation and a machine switch leave the
+same shape here, so the verdict stops at `captured and removed`, and the meter check's closing
+sentence now reads that finding rather than calling the remainder unexplained. Two cases add no
+clause to that sentence: a census that measured nothing (no history file, no readable prompt)
+prints `not measured` with its reason and contributes no row at all, and one that finds prompts
+with no transcript anywhere reports `prompt_unbacked` and still keeps the old words, because no
+within-directory calibration exists to say how much was lost. A census that measured nothing
+never removes a sentence it cannot answer.
 
 ### `nested` — root and subagent scope
 

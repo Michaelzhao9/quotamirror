@@ -7630,6 +7630,7 @@ def render_quiet(payload):
                 # inside the records it holds - two findings that read the same
                 # amount on the screen above.
                 lines.append(presence_line)
+            lines.extend(_capture_line(block.get("capture")))
 
     lines.append(f"  meter check: {block.get('verdict')} -- {block.get('reason')}")
     outside_row = (
@@ -8458,6 +8459,405 @@ def render_nested(payload):
     return "\n".join(lines) + "\n"
 
 
+CAPTURE_TS = re.compile(r'"timestamp"\s*:\s*"(\d{4}-\d{2}-\d{2})')
+
+
+def project_dir_name(project):
+    """The directory name Claude Code builds from a working directory.
+
+    Transcripts are stored under `~/.claude/projects/<encoded cwd>`, so the
+    prompt history's `project` field can be matched to a directory on disk only
+    by applying the same encoding: every character outside `[A-Za-z0-9_]`
+    becomes a hyphen. Getting this wrong would silently drop every directory
+    and report a clean census over an empty join, so it is a function with a
+    test rather than an inline expression.
+    """
+    return "".join(ch if (ch.isalnum() or ch == "_") else "-" for ch in str(project))
+
+
+def epoch_millis(day):
+    """Noon local time on `day`, in epoch milliseconds (history.jsonl's stamp)."""
+    stamp = datetime.combine(date.fromisoformat(day), datetime.min.time())
+    stamp = stamp.replace(hour=12)
+    return int(stamp.timestamp() * 1000)
+
+
+def _day_of_stamp(value):
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        try:
+            return datetime.fromtimestamp(value / 1000).strftime("%Y-%m-%d")
+        except (OverflowError, OSError, ValueError):
+            return None
+    if isinstance(value, str) and len(value) >= 10:
+        try:
+            date.fromisoformat(value[:10])
+        except ValueError:
+            return None
+        return value[:10]
+    return None
+
+
+def _history_prompts(path):
+    """project -> {day: prompts}, plus the entry count and the unreadable lines."""
+    prompts = {}
+    total = 0
+    unreadable = 0
+    with Path(path).open(errors="ignore") as handle:
+        for line in handle:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError:
+                unreadable += 1
+                continue
+            if not isinstance(row, dict):
+                unreadable += 1
+                continue
+            day = _day_of_stamp(row.get("timestamp"))
+            project = row.get("project")
+            if not day or not project:
+                unreadable += 1
+                continue
+            prompts.setdefault(project, {}).setdefault(day, 0)
+            prompts[project][day] += 1
+            total += 1
+    return prompts, total, unreadable
+
+
+def _corpus_days(root):
+    """directory name -> {day: records}, plus the record count.
+
+    Only the timestamp is parsed: this census asks which days a directory's
+    transcripts cover, not what the records cost, and a full JSON decode of a
+    2 GB corpus for a day inventory is work the question does not need.
+    """
+    days = {}
+    total = 0
+    root_path = Path(root)
+    if not root_path.exists():
+        return days, total
+    for path in root_path.rglob("*.jsonl"):
+        if not path.is_file():
+            continue
+        bucket = days.setdefault(path.parent.name, {})
+        with path.open(errors="ignore") as handle:
+            for line in handle:
+                match = CAPTURE_TS.search(line)
+                if not match:
+                    continue
+                day = match.group(1)
+                bucket[day] = bucket.get(day, 0) + 1
+                total += 1
+    return days, total
+
+
+def capture_census(cache, projects_root, history_path):
+    """Was a day with no transcript ever captured, or was it never written?
+
+    The record-rate axis locates a token gap on records the corpus does not
+    hold. That is where the evidence on this machine stops - unless a second
+    local store survives the same cleanup. The prompt history
+    (`~/.claude/history.jsonl`) records the prompts a person typed, with the
+    project they were typed in, and it is not the transcript store. So for each
+    project directory with prompts, the census compares the days it has prompts
+    for against the days its transcripts cover:
+
+    * `hole` - prompts on days the directory's transcripts do not cover, while
+      the same directory does hold transcripts on other days. The join is
+      calibrated inside that directory, so this is removal, not idleness;
+    * `no_records` - prompts and no transcript at all. Work happened, nothing
+      survives, and no within-directory calibration exists to say how much;
+    * `covered` - every prompt day holds a transcript.
+
+    A directory name that matches no directory on disk is still reported: the
+    join failing is a finding, and dropping it would make the census look clean.
+    """
+    block = {
+        "available": False,
+        "verdict": "not_measured",
+        "prompts": 0,
+        "prompt_days": 0,
+        "unreadable_entries": 0,
+        "dirs": [],
+        "matched_projects": 0,
+        "unmatched_projects": 0,
+        "billed_days": 0,
+        "billed_days_without_records": 0,
+        "of_which_prompted": 0,
+        "of_which_unwitnessed": 0,
+        "records": 0,
+        "history": str(history_path),
+        "projects": str(projects_root),
+        "reason": None,
+    }
+    if not Path(history_path).exists():
+        block["reason"] = (
+            f"{history_path} is absent, so the only local witness of a typed prompt "
+            "is missing and a day with no transcript cannot be told apart from a "
+            "day with no work"
+        )
+        return block
+    prompts, total, unreadable = _history_prompts(history_path)
+    block["prompts"] = total
+    block["unreadable_entries"] = unreadable
+    if not prompts:
+        block["reason"] = (
+            f"{history_path} holds no readable prompt, so there is no witness to "
+            "compare a transcript day against"
+        )
+        return block
+    corpus, records = _corpus_days(projects_root)
+    block["records"] = records
+    all_prompt_days = set()
+    rows = []
+    for project, days in prompts.items():
+        name = project_dir_name(project)
+        bucket = corpus.get(name) or {}
+        prompt_days = set(days)
+        all_prompt_days |= prompt_days
+        covered = prompt_days.intersection(bucket)
+        holes = prompt_days - covered
+        row = {
+            "project": project,
+            "dir": name,
+            "matched": name in corpus,
+            "prompt_days": len(prompt_days),
+            "prompts": sum(days.values()),
+            "record_days": len(bucket),
+            "records": sum(bucket.values()),
+            "covered_days": len(covered),
+            "hole_days": len(holes),
+            "prompts_on_hole_days": sum(days[day] for day in holes),
+            "first_prompt": min(prompt_days) if prompt_days else None,
+            "last_prompt": max(prompt_days) if prompt_days else None,
+            "first_record": min(bucket) if bucket else None,
+            "last_record": max(bucket) if bucket else None,
+        }
+        if not bucket:
+            row["verdict"] = "no_records"
+        elif holes:
+            row["verdict"] = "hole"
+        else:
+            row["verdict"] = "covered"
+        rows.append(row)
+    rows.sort(key=lambda row: (-row["prompts_on_hole_days"], row["project"]))
+    block["dirs"] = rows
+    block["prompt_days"] = len(all_prompt_days)
+    block["matched_projects"] = len([row for row in rows if row["matched"]])
+    block["unmatched_projects"] = len([row for row in rows if not row["matched"]])
+    billed = {
+        row.get("date")
+        for row in cache.get("dailyModelTokens") or []
+        if isinstance(row, dict) and row.get("date")
+    }
+    block["billed_days"] = len(billed)
+    empty = sorted(day for day in billed if not any(day in bucket for bucket in corpus.values()))
+    block["billed_days_without_records"] = len(empty)
+    block["of_which_prompted"] = len([day for day in empty if day in all_prompt_days])
+    block["of_which_unwitnessed"] = len([day for day in empty if day not in all_prompt_days])
+    calibrated = [row for row in rows if row["verdict"] == "hole"]
+    unbacked = [row for row in rows if row["verdict"] == "no_records"]
+    block["available"] = True
+    if calibrated:
+        block["verdict"] = "capture_holes"
+        deepest = calibrated[0]
+        block["reason"] = (
+            f"{_fmt(deepest['prompts_on_hole_days'])} prompt(s) on "
+            f"{deepest['hole_days']} of {deepest['prompt_days']} prompt day(s) in "
+            f"{deepest['project']} hold no transcript while "
+            f"{deepest['record_days']} day(s) of that directory's transcripts "
+            "survive, so those days were captured and then removed rather than "
+            "never written"
+        )
+    elif unbacked:
+        block["verdict"] = "prompt_unbacked"
+        block["reason"] = (
+            f"{len(unbacked)} project director{'y' if len(unbacked) == 1 else 'ies'} "
+            "hold prompts and no transcript at all, so work is evidenced while no "
+            "transcript survives to say how much of it was written"
+        )
+    else:
+        block["verdict"] = "no_hole"
+        block["reason"] = (
+            "every project directory with prompts holds a transcript on each of "
+            "its prompt days"
+        )
+    return block
+
+
+def _wrap(prefix, text, width=80):
+    """One hanging-indent paragraph: `prefix` on the first line, aligned after."""
+    words = str(text).split()
+    lines = []
+    current = prefix
+    for word in words:
+        if not current.strip():
+            candidate = f"{current}{word}"
+        else:
+            candidate = f"{current} {word}"
+        if len(candidate) > width and current.strip() != prefix.strip():
+            lines.append(current)
+            current = " " * len(prefix) + word
+        else:
+            current = candidate
+    lines.append(current)
+    return lines
+
+
+def render_capture(payload):
+    lines = ["CAPTURE - was a day with no transcript captured or never written?", ""]
+    if not payload.get("available"):
+        lines.extend(_wrap("  not measured -- ", payload.get("reason") or ""))
+        return "\n".join(lines) + "\n"
+    lines.extend(
+        _wrap(
+            "  prompts   ",
+            f"{_fmt(payload['prompts'])} prompt(s) over {payload['prompt_days']} "
+            "day(s) in the prompt history",
+        )
+    )
+    lines.extend(
+        _wrap(
+            "  dirs      ",
+            f"{payload['matched_projects']} with a surviving transcript, "
+            f"{payload['unmatched_projects']} with none",
+        )
+    )
+    lines.append("")
+    for row in payload["dirs"]:
+        lines.extend(_wrap("  ", row["project"]))
+        if row["verdict"] == "no_records":
+            lines.extend(
+                _wrap(
+                    "    ",
+                    f"{row['prompt_days']} prompt day(s), no transcript - "
+                    f"{_fmt(row['prompts'])} prompt(s) unanswered by any record",
+                )
+            )
+        else:
+            lines.extend(
+                _wrap(
+                    "    ",
+                    f"{row['hole_days']} of {row['prompt_days']} prompt day(s) hold "
+                    f"no transcript ({_fmt(row['prompts_on_hole_days'])} prompt(s)) "
+                    f"-- {row['verdict']}",
+                )
+            )
+            lines.extend(
+                _wrap(
+                    "    ",
+                    f"records {row['first_record']}..{row['last_record']} against "
+                    f"prompts {row['first_prompt']}..{row['last_prompt']}",
+                )
+            )
+    lines.append("")
+    lines.extend(
+        _wrap(
+            "  billed    ",
+            f"{payload['billed_days_without_records']} day(s) bill and hold no "
+            f"record: {payload['of_which_prompted']} carry prompts typed that day, "
+            f"{payload['of_which_unwitnessed']} carry none",
+        )
+    )
+    lines.extend(_wrap("  verdict   ", f"{payload['verdict']} -- {payload['reason']}"))
+    lines.append("")
+    lines.extend(
+        _wrap(
+            "  read:     ",
+            "a prompt day with no transcript is a day the store lost, not a day "
+            "without work; what removed it is not answered here",
+        )
+    )
+    return "\n".join(lines) + "\n"
+
+
+def _capture_line(block):
+    """The quiet row: which side of the capture question this corpus is on."""
+    if not block or not block.get("available"):
+        return []
+    if block.get("verdict") == "capture_holes":
+        deepest = next(
+            row for row in block["dirs"] if row["verdict"] == "hole"
+        )
+        return _wrap(
+            "  capture    ",
+            f"{deepest['hole_days']} of {deepest['prompt_days']} prompt day(s) in "
+            f"{deepest['project']} hold no transcript while "
+            f"{deepest['record_days']} do, so those days were captured and removed",
+        )
+    if block.get("verdict") == "prompt_unbacked":
+        return _wrap(
+            "  capture    ",
+            f"{block['prompts']} prompt(s) over {block['prompt_days']} day(s) have "
+            "no transcript at all -- prompt_unbacked",
+        )
+    return ["  capture    every prompt day holds a transcript -- no_hole"]
+
+
+def _capture_clause(block):
+    """The half-sentence a closing verdict may append about removed days.
+
+    The census answers a question the two token meters cannot: whether a billed
+    day with no record was ever written. When it locates the missing days inside
+    one directory, the meter check's closing words - that the remainder is not
+    explained - stop being true on the same screen, so this clause is what the
+    sentence reads instead. A census that measured nothing, or one that found
+    every prompt day covered, contributes no clause at all: an absence must not
+    be dressed as an answer.
+    """
+    if not block or not block.get("available"):
+        return ""
+    if block.get("verdict") != "capture_holes":
+        return ""
+    deepest = next(
+        (row for row in block.get("dirs") or [] if row.get("verdict") == "hole"), None
+    )
+    if not deepest:
+        return ""
+    return (
+        f"the capture row names {deepest['hole_days']} of {deepest['prompt_days']} "
+        f"prompt day(s) in {deepest['project']} whose transcripts were captured and "
+        "then removed"
+    )
+
+
+# The two closing tails `_quiet_meter_check` writes when it cannot name a cause.
+# They are matched whole, so a cause the block DID name is never rewritten.
+_CAPTURE_TAILS = (
+    "and why those records are absent is not answered here",
+    "and the remainder is not explained here",
+)
+
+
+def close_capture_gap(arbitration, capture):
+    """Let a measured capture census finish a sentence the meter check could not.
+
+    `_quiet_meter_check` runs before the census, because the census needs the
+    receipt, the projects root and the prompt history. Its `neither` branch can
+    therefore only say that the remainder is not explained there. When the
+    census then names the days, keeping that tail would make the screen
+    contradict the row printed under it - the same self-contradiction the record
+    rate row already had to fix. Only the two tails above are rewritten, and only
+    under verdict `neither`; every other verdict keeps its own words.
+    """
+    if not isinstance(arbitration, dict) or arbitration.get("verdict") != "neither":
+        return arbitration
+    clause = _capture_clause(capture)
+    if not clause:
+        return arbitration
+    reason = arbitration.get("reason") or ""
+    for tail in _CAPTURE_TAILS:
+        if reason.endswith(tail):
+            arbitration["reason"] = reason[: -len(tail)] + "and " + clause
+            arbitration["answered_by"] = "capture"
+            break
+    return arbitration
+
+
 def load_cache(path):
     with open(path, "rb") as handle:
         raw = handle.read()
@@ -8605,6 +9005,32 @@ def main(argv=None):
         action="store_true",
         help="add the CUMULATIVE verdict: a running total summed as a daily increment",
     )
+    capture = sub.add_parser(
+        "capture",
+        help=(
+            "was a billed day with no transcript captured and removed, or never "
+            "written? joins the prompt history against the transcript day table"
+        ),
+    )
+    _add_path_arg(
+        capture,
+        Path.home() / ".claude" / "stats-cache.json",
+        "the usage cache whose billed day table is compared",
+    )
+    capture.add_argument(
+        "--projects",
+        default=str(Path.home() / ".claude" / "projects"),
+        help="the transcript directory whose day coverage is measured (default ~/.claude/projects)",
+    )
+    capture.add_argument(
+        "--history",
+        default=str(Path.home() / ".claude" / "history.jsonl"),
+        help=(
+            "the prompt history that survives transcript cleanup, read for its "
+            "project and day only (default ~/.claude/history.jsonl)"
+        ),
+    )
+    capture.add_argument("--json", action="store_true", help="machine-readable payload")
     loop = sub.add_parser("loop", help="repeat detection over session transcripts (arguments hashed, never printed)")
     _add_path_arg(
         loop,
@@ -8986,6 +9412,22 @@ def main(argv=None):
                 "prior": store_prior,
                 "prior_reason": store_prior_reason,
             }
+        # The capture census asks what the day table cannot: whether a day with
+        # no record was ever written. It reads a second store, so it is measured
+        # here and rendered inside the same block as the record-rate row.
+        arbitration = payload.get("arbitration")
+        if isinstance(arbitration, dict):
+            arbitration["capture"] = redact_home(
+                capture_census(
+                    cache,
+                    root,
+                    Path(args.path).expanduser().parent / "history.jsonl",
+                )
+            )
+            # The census is measured after the meter check, so its finding has
+            # to reach the sentence the check already wrote - otherwise the
+            # capture row answers a question the line above calls unanswered.
+            close_capture_gap(arbitration, arbitration["capture"])
         if args.json:
             print(json.dumps(payload, indent=2, sort_keys=True))
         else:
@@ -9150,6 +9592,26 @@ def main(argv=None):
             if args.cumulative:
                 text += "\n" + render_cumulative(payload["cumulative"])
             sys.stdout.write(text)
+        return 0
+
+    if args.command == "capture":
+        try:
+            cache = load_cache(args.path)
+        except OSError as exc:
+            print(f"quotamirror: cannot read {args.path}: {exc.strerror or exc}", file=sys.stderr)
+            return 2
+        except (json.JSONDecodeError, ValueError) as exc:
+            print(f"quotamirror: {exc}", file=sys.stderr)
+            return 2
+        projects = Path(args.projects).expanduser()
+        history = Path(args.history).expanduser()
+        payload = capture_census(cache, projects, history)
+        payload["source"] = args.path
+        payload = redact_home(payload)
+        if args.json:
+            print(json.dumps(payload, indent=2, sort_keys=True))
+        else:
+            sys.stdout.write(render_capture(payload))
         return 0
 
     if args.today is not None:
