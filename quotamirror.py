@@ -4239,6 +4239,7 @@ def scan_usage(root, max_files=None, manifest=False):
                         "models": set(),
                         "records": 0,
                         "naive_tokens": 0,
+                        "naive_by_model": {},
                     }
                     entries[key] = entry
                     order.append(key)
@@ -4249,6 +4250,8 @@ def scan_usage(root, max_files=None, manifest=False):
                     }
                 entry["records"] += 1
                 entry["naive_tokens"] += sum(tokens.values())
+                naive_for_model = entry["naive_by_model"]
+                naive_for_model[model] = naive_for_model.get(model, 0) + sum(tokens.values())
                 entry["models"].add(model)
                 if day:
                     entry["days"].add(day)
@@ -4294,6 +4297,9 @@ def scan_usage(root, max_files=None, manifest=False):
         per_model["total_tokens"] += entry_total
         for bucket in CLAUDE_TOKEN_BUCKETS:
             per_model["by_bucket"][bucket] += entry["tokens"][bucket]
+        record_cells = record_day.setdefault("model_record_tokens", {})
+        for name, amount in entry["naive_by_model"].items():
+            record_cells[name] = record_cells.get(name, 0) + amount
 
     for record_day in days.values():
         record_day["duplicate_tokens"] = record_day["naive_tokens"] - record_day["total_tokens"]
@@ -4752,6 +4758,157 @@ def _model_axis(billed_by_model, transcript_by_model, deciding, tol):
     else:
         fragment["by_model_verdict"] = "mixed"
     return fragment
+
+
+CELL_BUCKETS = ("matched", "short", "over", "no_day", "no_model")
+
+
+def cell_axis(billed_by_model, record_cells, deduped_cells, floor, tol):
+    """Partition the receipt's whole bill into (day, model) cells.
+
+    Every axis above takes a sum across models, across days, or across both, so
+    none of them accounts for the whole bill: a day can agree while one of its
+    models is far short, a model can agree while one of its days holds nothing.
+    The receipt itself states a token number per day per model, so that cell is
+    the finest unit it can be held to.
+
+    Each cell is placed in exactly one bucket - matched, short, over, no_day,
+    no_model - against the transcripts' RECORD sum, which is the figure this
+    receipt's day table was measured to be (one usage write counts once). The
+    deduped figure is counted beside it, because the per-model row above divides
+    by that one and the two rows have to be readable together.
+
+    Buckets are over every cell, floor or not, so they sum to the day table's
+    total exactly. A cell below the floor is counted in the partition and does
+    not vote on the verdict - a hundred tiny matching cells must not outvote the
+    one cell that carries the bill.
+    """
+    block = {
+        "available": False,
+        "verdict": "not_measured",
+        "reason": None,
+        "basis": "record_sum",
+        "deduped_basis": "deduped",
+        "cells": 0,
+        "floor": floor,
+        "tolerance": tol,
+        "receipt_tokens": 0,
+        "counts": {name: 0 for name in CELL_BUCKETS},
+        "tokens": {name: 0 for name in CELL_BUCKETS},
+        "shares": {name: 0.0 for name in CELL_BUCKETS},
+        "matched_deduped": 0,
+        "below_floor_cells": 0,
+        "below_floor_tokens": 0,
+        "largest_short": [],
+    }
+    if not billed_by_model:
+        block["reason"] = (
+            "this receipt carries no per-day per-model token table, so it states no cell a "
+            "transcript number could be checked against"
+        )
+        return block
+    rows = []
+    for day in sorted(billed_by_model):
+        for name, tokens in (billed_by_model.get(day) or {}).items():
+            billed = int(tokens or 0)
+            if billed <= 0:
+                continue
+            written = int(((record_cells or {}).get(day) or {}).get(name, 0) or 0)
+            deduped = int(((deduped_cells or {}).get(day) or {}).get(name, 0) or 0)
+            if not written:
+                # Two different absences: a day the corpus reaches and holds
+                # nothing for, versus a day whose records never name this model.
+                held = bool((record_cells or {}).get(day))
+                bucket = "no_model" if held else "no_day"
+            else:
+                ratio = billed / written
+                if abs(ratio - 1) <= tol:
+                    bucket = "matched"
+                elif ratio > 1:
+                    bucket = "short"
+                else:
+                    bucket = "over"
+            rows.append(
+                {
+                    "day": day,
+                    "model": name,
+                    "receipt_tokens": billed,
+                    "record_tokens": written,
+                    "deduped_tokens": deduped,
+                    "bucket": bucket,
+                }
+            )
+    if not rows:
+        block["reason"] = (
+            "every cell in this receipt's per-day per-model table states zero tokens, so none "
+            "of them is a number to check"
+        )
+        return block
+    total = sum(row["receipt_tokens"] for row in rows)
+    block["available"] = True
+    block["cells"] = len(rows)
+    block["receipt_tokens"] = total
+    for row in rows:
+        block["counts"][row["bucket"]] += 1
+        block["tokens"][row["bucket"]] += row["receipt_tokens"]
+        if row["deduped_tokens"] and abs(row["receipt_tokens"] / row["deduped_tokens"] - 1) <= tol:
+            block["matched_deduped"] += 1
+        if row["receipt_tokens"] < floor:
+            block["below_floor_cells"] += 1
+            block["below_floor_tokens"] += row["receipt_tokens"]
+    if total:
+        block["shares"] = {
+            name: round(block["tokens"][name] / total, 4) for name in CELL_BUCKETS
+        }
+    short = [row for row in rows if row["bucket"] == "short"]
+    short.sort(key=lambda row: -row["receipt_tokens"])
+    block["largest_short"] = [
+        {
+            "day": str(row["day"]),
+            "model": row["model"],
+            "receipt_tokens": row["receipt_tokens"],
+            "record_tokens": row["record_tokens"],
+        }
+        for row in short[:3]
+    ]
+    deciding = [row for row in rows if row["receipt_tokens"] >= floor]
+    if not deciding:
+        block["verdict"] = "no_cell_above_floor"
+        block["reason"] = (
+            f"all {len(rows)} cell(s) are below {floor:,} token(s), so no cell is large enough "
+            "to decide anything"
+        )
+        return block
+    deciding_tokens = sum(row["receipt_tokens"] for row in deciding)
+    matched = sum(
+        row["receipt_tokens"] for row in deciding if row["bucket"] == "matched"
+    )
+    block["matched_share"] = round(matched / deciding_tokens, 4) if deciding_tokens else None
+    if not block["tokens"]["matched"] and not block["tokens"]["over"]:
+        block["verdict"] = "no_record_anywhere"
+        block["reason"] = (
+            "no cell holds a transcript record for the same day and model, so nothing in this "
+            "receipt's bill is witnessed on this machine"
+        )
+    elif matched == 0:
+        block["verdict"] = "no_cell_matches"
+        block["reason"] = (
+            "not one cell at or above the floor matches the transcript record sum, so the "
+            "agreement found on whole days does not survive being split by model"
+        )
+    elif matched / deciding_tokens >= 0.5:
+        block["verdict"] = "record_sum_confirmed"
+        block["reason"] = (
+            f"{_fmt(matched)} of {_fmt(deciding_tokens)} deciding token(s) sit in cell(s) that "
+            "match the transcript record sum to the token"
+        )
+    else:
+        block["verdict"] = "partial_record_sum"
+        block["reason"] = (
+            "some cells match the record sum to the token and some do not, so the bill is "
+            "partly a write sum and partly a shortfall this corpus cannot fill"
+        )
+    return block
 
 
 def _witness_rows(billed_days, record_sum, floor, tol, unmeasured=()):
@@ -6567,6 +6724,7 @@ def _quiet_meter_check(
     reading=None,
     billed_messages=None,
     records_by_day=None,
+    record_cells=None,
 ):
     """Do the two token meters count the same thing, or only the same days?
 
@@ -6617,6 +6775,9 @@ def _quiet_meter_check(
         witness_rows, billed_messages, records_by_day, tol
     )
     block["reading"] = _reading_axis(reading, witness_rows)
+    block["cells"] = cell_axis(
+        billed_by_model or {}, record_cells or {}, transcript_by_model or {}, floor, tol
+    )
     if not billed_days:
         block["verdict"] = "no_token_meter"
         block["reason"] = (
@@ -6871,6 +7032,7 @@ def _quiet_days(cache, scan, min_tokens=None, tolerance=None):
     transcript_days = {}
     transcript_written = {}
     transcript_by_model = {}
+    transcript_cells = {}
     written_unknown = set()
     day_records = {}
     for key, entry in ((scan or {}).get("days") or {}).items():
@@ -6879,6 +7041,18 @@ def _quiet_days(cache, scan, min_tokens=None, tolerance=None):
             continue
         if "records" in entry:
             day_records[day] = int(entry.get("records") or 0)
+        cells = entry.get("model_record_tokens")
+        if isinstance(cells, dict):
+            cleaned = {}
+            for name, value in cells.items():
+                try:
+                    tokens_written = int(value or 0)
+                except (TypeError, ValueError):
+                    continue
+                if tokens_written:
+                    cleaned[name] = tokens_written
+            if cleaned:
+                transcript_cells[day] = cleaned
         tokens = int(entry.get("total_tokens") or 0)
         split = {}
         for name, model_entry in (entry.get("by_model") or {}).items():
@@ -6961,6 +7135,7 @@ def _quiet_days(cache, scan, min_tokens=None, tolerance=None):
             reading=reading,
             billed_messages=activity,
             records_by_day=day_records,
+            record_cells=transcript_cells,
         ),
         "rows": [],
     }
@@ -7046,6 +7221,7 @@ def _quiet_days(cache, scan, min_tokens=None, tolerance=None):
         reading=reading,
         billed_messages=activity,
         records_by_day=day_records,
+        record_cells=transcript_cells,
     )
     rows = []
     day = start
@@ -7550,6 +7726,44 @@ def render_quiet(payload):
                 "    one side only " + " | ".join(sides)
                 + " -- named by one store, counted by neither"
             )
+        cells = block.get("cells") or {}
+        if cells.get("available"):
+            # The three rows above divide by something; none of them accounts
+            # for the whole bill. This one puts every (day, model) cell the
+            # receipt states into one bucket, so the buckets add up to the day
+            # table's own total and the two figures are stated side by side.
+            counts, tokens, shares = cells["counts"], cells["tokens"], cells["shares"]
+            parts = [
+                (
+                    f"    by cell      {counts['matched']} of {cells['cells']} cell(s) match the "
+                    f"record sum: {shares['matched']:.1%} of the bill "
+                    f"({_fmt(tokens['matched'])} of {_fmt(cells['receipt_tokens'])})"
+                )
+            ]
+            named = []
+            for name, word in (("short", "short"), ("no_day", "no day"), ("no_model", "no model"),
+                               ("over", "over")):
+                if counts[name]:
+                    named.append(
+                        f"{counts[name]} {word} ({_fmt(tokens[name])}, {shares[name]:.1%})"
+                    )
+            if named:
+                parts.append(" | " + ", ".join(named))
+            parts.append(f" | {cells['matched_deduped']} match the deduped figure")
+            if cells.get("below_floor_cells"):
+                parts.append(
+                    f" | {cells['below_floor_cells']} cell(s) below the floor "
+                    "do not vote"
+                )
+            lines.append("".join(parts))
+            if cells.get("largest_short"):
+                row = cells["largest_short"][0]
+                lines.append(
+                    f"    largest short {row['day']} {row['model']} "
+                    f"{_fmt(row['receipt_tokens'])} billed vs {_fmt(row['record_tokens'])} "
+                    "written"
+                )
+            lines.append(f"    cells verdict {cells['verdict']} -- {cells['reason']}")
         witness = block.get("witness") or {}
         if witness.get("available"):
             # The ratios above divide by the records that survive, not by the
