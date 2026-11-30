@@ -143,6 +143,22 @@ def test_the_line_names_prompts_covered_and_uncovered_days():
     assert "outside the history's span" in line
 
 
+def record_day(day, billed=10):
+    """A non-absent settlement row, so a fixture's day table has a real span."""
+    return {
+        "day": day,
+        "state": "complete",
+        "share": 0.0,
+        "receipt_tool_calls": 5,
+        "corpus_tool_calls": 5,
+        "billed": billed,
+        "record": billed,
+        "gap": 0,
+        "above_floor": True,
+        "settled": True,
+    }
+
+
 def test_an_unprompted_day_reports_the_promptless_record_days_it_is_read_against():
     """A day with no prompt is not a day without work, and the corpus can say so.
 
@@ -151,6 +167,8 @@ def test_an_unprompted_day_reports_the_promptless_record_days_it_is_read_against
     than the store can witness. The join now carries the neighbouring count.
     """
     settlement = absent_settlement([("2026-10-02", 300)])
+    for day in ("2026-10-03", "2026-10-04", "2026-10-05"):
+        settlement["days"].append(record_day(day))
     capture = capture_block(["2026-10-01"], ("2026-10-01", "2026-10-02"))
     capture["record_dates"] = [
         "2026-10-01",
@@ -164,9 +182,67 @@ def test_an_unprompted_day_reports_the_promptless_record_days_it_is_read_against
 
     assert join["record_days"] == 4
     assert join["record_days_without_prompts"] == 3
+    assert join["record_days_in_span"] == 3
+    assert join["record_days_without_prompts_in_span"] == 3
     assert "nothing local shows work" not in line
-    assert "3 of the 4 day(s) holding a record hold no prompt" in line
+    assert (
+        "3 of the 3 day(s) holding a record in 2026-10-02..2026-10-05 hold no prompt"
+        in line
+    )
     assert "1 hold none" in line
+
+
+def test_the_base_rate_is_counted_inside_the_receipt_span_it_answers_for():
+    """The base rate must declare its own denominator span, not lean on README.
+
+    Every absent day sits inside the receipt's own day table, while the record
+    days the prompt history happens to hold can run wider than that table.
+    Counting the base rate over the whole history answers a wider question than
+    the sentence asks, so the figure is counted inside the receipt's span, that
+    span is printed beside the numbers, and the wider count is labelled with
+    the span it belongs to.
+    """
+    settlement = absent_settlement([("2026-10-04", 300)])
+    for day in ("2026-10-01", "2026-10-02", "2026-10-03"):
+        settlement["days"].append(record_day(day))
+    capture = capture_block(["2026-10-01"], ("2026-09-01", "2026-10-31"))
+    capture["record_dates"] = [
+        "2026-09-02",
+        "2026-09-03",
+        "2026-10-01",
+        "2026-10-02",
+        "2026-10-03",
+    ]
+
+    join = quotamirror.absent_prompts(settlement, capture)
+    line = quotamirror._absent_prompt_line(join)
+
+    assert join["base_span"] == ["2026-10-01", "2026-10-04"]
+    assert join["record_days_in_span"] == 3
+    assert join["record_days_without_prompts_in_span"] == 2
+    assert join["record_days"] == 5
+    assert (
+        "2 of the 3 day(s) holding a record in 2026-10-01..2026-10-04 hold no prompt"
+        in line
+    )
+    assert "5 over the history's span 2026-09-01..2026-10-31" in line
+
+
+def test_a_receipt_span_with_no_record_day_names_that_limit():
+    """A base rate inside a zero-day span is not a rate; say so, then go wider."""
+    settlement = absent_settlement([("2026-10-02", 300)])
+    capture = capture_block(["2026-10-01"], ("2026-10-01", "2026-10-05"))
+    capture["record_dates"] = ["2026-10-04", "2026-10-05"]
+
+    join = quotamirror.absent_prompts(settlement, capture)
+    line = quotamirror._absent_prompt_line(join)
+
+    assert join["record_days_in_span"] == 0
+    assert "no day inside the receipt's span 2026-10-02..2026-10-02 holds a record" in line
+    assert (
+        "2 of the 2 day(s) holding a record across the history's span "
+        "2026-10-01..2026-10-05 hold no prompt" in line
+    )
 
 
 def test_a_capture_without_record_days_does_not_claim_the_base_rate():

@@ -9224,6 +9224,9 @@ def absent_prompts(settlement, capture):
         "history_window": None,
         "record_days": 0,
         "record_days_without_prompts": 0,
+        "base_span": None,
+        "record_days_in_span": 0,
+        "record_days_without_prompts_in_span": 0,
     }
     if not settlement or not settlement.get("available"):
         block["reason"] = (
@@ -9264,6 +9267,16 @@ def absent_prompts(settlement, capture):
     record_days = {str(day) for day in capture.get("record_dates") or []}
     block["record_days"] = len(record_days)
     block["record_days_without_prompts"] = len(record_days - known)
+    # The base rate is answered inside the span the absent days live in: the
+    # receipt's own day table. The wider history is kept beside it, labelled.
+    span_days = sorted(
+        {str(row.get("day")) for row in settlement.get("days") or [] if row.get("day")}
+    )
+    if span_days:
+        block["base_span"] = [span_days[0], span_days[-1]]
+        in_span = {day for day in record_days if span_days[0] <= day <= span_days[-1]}
+        block["record_days_in_span"] = len(in_span)
+        block["record_days_without_prompts_in_span"] = len(in_span - known)
     for row in rows:
         day = str(row.get("day"))
         billed = int(row.get("billed") or 0)
@@ -9295,13 +9308,40 @@ def _absent_prompt_line(join):
         )
     if counts["unprompted"]:
         stem = f"{counts['unprompted']} hold none on a day the history covers"
-        if join.get("record_days"):
-            # The neighbouring count, on the same corpus: absence of a prompt
-            # is not absence of work, and here is how often the two parted.
+        span = join.get("base_span")
+        in_span = join.get("record_days_in_span") or 0
+        whole = join.get("record_days") or 0
+        hist_first, hist_last = join["history_window"]
+        if span and in_span:
+            # The neighbouring count, on the corpus the question is asked of:
+            # absence of a prompt is not absence of work, and here is how often
+            # the two parted. The figure names its own denominator span.
             stem += (
                 ", which is not a day without work here: "
-                f"{join['record_days_without_prompts']} of the "
-                f"{join['record_days']} day(s) holding a record hold no prompt"
+                f"{join['record_days_without_prompts_in_span']} of the {in_span} "
+                f"day(s) holding a record in {span[0]}..{span[1]} hold no prompt"
+            )
+            if whole > in_span:
+                stem += (
+                    f", and {join['record_days_without_prompts']} of the {whole} "
+                    f"over the history's span {hist_first}..{hist_last}"
+                )
+        elif span and whole:
+            # The receipt's table holds no record day, so no in-span rate can be
+            # counted; say that, then give the wider one with its own span.
+            stem += (
+                f", and no day inside the receipt's span {span[0]}..{span[1]} holds "
+                "a record, so the only base rate here is "
+                f"{join['record_days_without_prompts']} of the {whole} day(s) holding "
+                f"a record across the history's span {hist_first}..{hist_last} hold "
+                "no prompt"
+            )
+        elif whole:
+            stem += (
+                ", which is not a day without work here: "
+                f"{join['record_days_without_prompts']} of the {whole} day(s) holding "
+                f"a record over the history's span {hist_first}..{hist_last} hold no "
+                "prompt"
             )
         else:
             stem += (
