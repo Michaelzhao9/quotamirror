@@ -207,3 +207,68 @@ def test_a_factor_below_a_hundredth_is_printed_as_a_bound(tmp_path):
     text = quotamirror.render_quiet(payload)
     assert "<0.01x" in text
     assert "0.000x" not in text
+
+
+def family_fixture(tmp_path, receipt, records):
+    """One day whose receipt names `receipt` and whose transcripts write `records`."""
+    return cache_with_cells([("2026-10-09", dict(receipt))]), scan_of(
+        tmp_path,
+        [
+            usage_line(f"m{i}", f"2026-10-09T{10 + i:02d}:00:00Z", tokens, model=model)
+            for i, (model, tokens) in enumerate(records.items())
+        ],
+    )
+
+
+def test_two_same_family_names_inside_the_band_name_neither(tmp_path):
+    """opus-4-7 and opus-4-8 both hold opus-4-6's quantity: no single pairing."""
+    cache, scan = family_fixture(
+        tmp_path,
+        {"claude-opus-4-6": 1_000_000, "claude-opus-4-7": 1_010_000, "claude-opus-4-8": 990_000},
+        {"claude-opus-4-7": 1_010_000, "claude-opus-4-8": 990_000},
+    )
+    payload = quotamirror.quiet_days(cache, scan, min_tokens=0)
+    block = payload["arbitration"]["names"]
+    row = {r["name"]: r for r in block["rows"]}["claude-opus-4-6"]
+    assert row["band"] == "ambiguous"
+    assert row["sibling"] is None
+    assert sorted(row["sibling_candidates"]) == ["claude-opus-4-7", "claude-opus-4-8"]
+    assert block["verdict"] == "name_pair_ambiguous"
+    text = " ".join(quotamirror.render_quiet(payload).split())
+    assert "claude-opus-4-6" in text
+    assert "claude-opus-4-7" in text and "claude-opus-4-8" in text
+    assert "no single pairing" in text
+
+
+def test_one_candidate_inside_the_band_pairs_and_counts_the_other(tmp_path):
+    """Only opus-4-7 holds opus-4-6's quantity; opus-4-8 fits the family, not the number."""
+    cache, scan = family_fixture(
+        tmp_path,
+        {"claude-opus-4-6": 1_000_000, "claude-opus-4-7": 1_004_000, "claude-opus-4-8": 50_000_000},
+        {"claude-opus-4-7": 1_004_000, "claude-opus-4-8": 50_000_000},
+    )
+    payload = quotamirror.quiet_days(cache, scan, min_tokens=0)
+    row = {r["name"]: r for r in payload["arbitration"]["names"]["rows"]}["claude-opus-4-6"]
+    assert row["band"] == "paired"
+    assert row["sibling"] == "claude-opus-4-7"
+    assert sorted(row["sibling_candidates"]) == ["claude-opus-4-7", "claude-opus-4-8"]
+    text = " ".join(quotamirror.render_quiet(payload).split())
+    assert "1 other same-family name" in text
+
+
+def test_no_candidate_inside_the_band_prints_how_many_fit_the_family(tmp_path):
+    cache, scan = family_fixture(
+        tmp_path,
+        {"claude-opus-4-6": 1_000_000, "claude-opus-4-7": 50_000_000, "claude-opus-4-8": 70_000_000},
+        {"claude-opus-4-7": 50_000_000, "claude-opus-4-8": 70_000_000},
+    )
+    payload = quotamirror.quiet_days(cache, scan, min_tokens=0)
+    block = payload["arbitration"]["names"]
+    row = {r["name"]: r for r in block["rows"]}["claude-opus-4-6"]
+    assert row["band"] == "apart"
+    assert row["sibling"] is None
+    assert sorted(row["sibling_candidates"]) == ["claude-opus-4-7", "claude-opus-4-8"]
+    assert block["verdict"] == "one_sided_names"
+    text = " ".join(quotamirror.render_quiet(payload).split())
+    assert "2 same-family name(s) on the records" in text
+    assert "none holds its quantity" in text

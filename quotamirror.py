@@ -5161,7 +5161,7 @@ def cell_axis(billed_by_model, record_cells, deduped_cells, floor, tol):
     return block
 
 
-NAME_BANDS = ("paired", "apart", "no_sibling")
+NAME_BANDS = ("paired", "apart", "ambiguous", "no_sibling")
 
 
 def _name_parts(name):
@@ -5207,6 +5207,11 @@ def name_axis(billed_by_model, record_cells, tol):
     always printed beside each other. `apart` means the family name is there
     and the quantities disagree. `no_sibling` means no name on the other table
     belongs to the family at all.
+
+    `paired` is only drawn when exactly one same-family name holds the
+    quantity. When two or more do, the band is `ambiguous` and no pairing is
+    named: two generations of one model can both sit inside the band, and
+    picking the larger would invent an identity neither table states.
 
     The basis is the transcript record sum, the same figure this receipt's day
     table was measured to be.
@@ -5268,6 +5273,10 @@ def name_axis(billed_by_model, record_cells, tol):
             "record_tokens": written,
             "sibling": None,
             "sibling_tokens": 0,
+            "sibling_candidates": [],
+            "sibling_count": 0,
+            "nearest": None,
+            "nearest_ratio": None,
             "ratio": None,
             "band": None,
         }
@@ -5287,18 +5296,50 @@ def name_axis(billed_by_model, record_cells, tol):
                     -other[name_],
                 )
             )
+            row["sibling_candidates"] = candidates
+            row["sibling_count"] = len(candidates)
             if candidates:
-                sibling = candidates[0]
-                sibling_tokens = other[sibling]
-                ratio = own / sibling_tokens if sibling_tokens else None
-                row["sibling"] = sibling
-                row["sibling_tokens"] = sibling_tokens
-                row["ratio"] = round(ratio, 4) if ratio is not None else None
-                row["band"] = (
-                    "paired"
-                    if ratio is not None and abs(ratio - 1) <= tol
-                    else "apart"
-                )
+                # A pairing is drawn only when exactly one same-family name
+                # holds this quantity. Two families of one generation can both
+                # sit inside the band (opus-4-7 and opus-4-8 against a billed
+                # opus-4-6), and picking the larger by default would name one of
+                # two equally good candidates - an identity nobody wrote.
+                inside = [
+                    name_
+                    for name_ in candidates
+                    if other[name_] and abs(own / other[name_] - 1) <= tol
+                ]
+                if len(inside) == 1:
+                    sibling = inside[0]
+                    sibling_tokens = other[sibling]
+                    ratio = own / sibling_tokens
+                    row["sibling"] = sibling
+                    row["sibling_tokens"] = sibling_tokens
+                    row["ratio"] = round(ratio, 4)
+                    row["band"] = "paired"
+                elif len(inside) > 1:
+                    row["band"] = "ambiguous"
+                elif len(candidates) == 1:
+                    sibling = candidates[0]
+                    sibling_tokens = other[sibling]
+                    ratio = own / sibling_tokens if sibling_tokens else None
+                    row["sibling"] = sibling
+                    row["sibling_tokens"] = sibling_tokens
+                    row["ratio"] = round(ratio, 4) if ratio is not None else None
+                    row["band"] = "apart"
+                else:
+                    # Several names fit the family and none fits the quantity.
+                    # The nearest factor is kept so the screen can say how far
+                    # off it is, but no name is printed as the pairing.
+                    nearest = min(
+                        candidates,
+                        key=lambda name_: abs(own / other[name_] - 1) if other[name_] else 9e9,
+                    )
+                    row["nearest"] = nearest
+                    row["nearest_ratio"] = (
+                        round(own / other[nearest], 4) if other[nearest] else None
+                    )
+                    row["band"] = "apart"
             else:
                 row["band"] = "no_sibling"
         rows.append(row)
@@ -5317,19 +5358,34 @@ def name_axis(billed_by_model, record_cells, tol):
     )
     block["available"] = True
     paired = [row for row in one_sided if row["band"] == "paired"]
+    ambiguous = [row for row in one_sided if row["band"] == "ambiguous"]
     if not one_sided:
         block["verdict"] = "names_agree"
         block["reason"] = (
             f"all {block['shared_names']} model name(s) in the receipt's table also appear "
             "in the corpus"
         )
+    elif ambiguous:
+        block["verdict"] = "name_pair_ambiguous"
+        block["reason"] = (
+            f"{len(one_sided)} name(s) sit on one table only; {len(ambiguous)} of them sit "
+            "against more than one same-family name holding their quantity to within the "
+            "tolerance, so no single pairing is named for those -- more than one name fits the "
+            "number, and which one the vendor billed is not shown by either table"
+            + (
+                f"; {len(paired)} other name(s) hold a quantity exactly one same-family name "
+                "holds"
+                if paired
+                else ""
+            )
+        )
     elif paired:
         block["verdict"] = "name_pairs_found"
         block["reason"] = (
-            f"{len(one_sided)} name(s) sit on one table only, and {len(paired)} of them hold a "
-            "quantity a same-family name holds on the other table to within the tolerance -- "
-            "evidence of one spend under two names, not proof, which is why both figures are "
-            "printed"
+            f"{len(one_sided)} name(s) sit on one table only, and {len(paired)} of them carry a "
+            "quantity that exactly one same-family name on the other table holds to within the "
+            "tolerance -- evidence of one spend under two names, not proof, which is why both "
+            "figures are printed"
         )
     else:
         block["verdict"] = "one_sided_names"
@@ -8024,7 +8080,10 @@ def _name_row(row, tol):
     """One printed row for a model name that sits on one table only.
 
     Both quantities are printed whenever a same-family name exists: the factor
-    is the claim, and a reader cannot check it against a single number.
+    is the claim, and a reader cannot check it against a single number. When
+    more than one name fits the family the row says how many rather than
+    printing a pairing: choosing one would name an identity neither table
+    states.
     """
     side = "records only" if row["sides"] == "records_only" else "receipt only"
     other = "receipt" if row["sides"] == "records_only" else "records"
@@ -8034,11 +8093,38 @@ def _name_row(row, tol):
             f"      {side} {row['name']} {_fmt(own)} -- no name on the {other} side "
             "belongs to its family"
         )
+    if row["band"] == "ambiguous":
+        names = row["sibling_candidates"]
+        shown = ", ".join(names[:3]) + (f" +{len(names) - 3} more" if len(names) > 3 else "")
+        return (
+            f"      {side} {row['name']} {_fmt(own)} -- {len(names)} same-family name(s) on "
+            f"the {other} ({shown}) each hold its quantity within the band, so no single "
+            "pairing is named"
+        )
+    if row["band"] == "apart" and row["sibling"] is None:
+        count = row["sibling_count"]
+        nearest = row["nearest"]
+        factor = (
+            f", nearest {nearest} at {_factor(row['nearest_ratio'])}"
+            if nearest and row["nearest_ratio"] is not None
+            else ""
+        )
+        return (
+            f"      {side} {row['name']} {_fmt(own)} -- {count} same-family name(s) on the "
+            f"{other} and none holds its quantity{factor}"
+        )
     word = "inside" if row["band"] == "paired" else "outside"
+    extra = (row.get("sibling_count") or 1) - 1
+    note = ""
+    if extra:
+        note = (
+            f"; {extra} other same-family name{'s' if extra != 1 else ''} on the {other} "
+            f"do{'es' if extra == 1 else ''} not hold it"
+        )
     return (
         f"      {side} {row['name']} {_fmt(own)} vs {row['sibling']} "
         f"{_fmt(row['sibling_tokens'])} on the {other} ({_factor(row['ratio'])}, {word} the "
-        f"{tol:.1%} band)"
+        f"{tol:.1%} band){note}"
     )
 
 
