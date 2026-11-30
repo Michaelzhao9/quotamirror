@@ -143,6 +143,46 @@ def test_the_line_names_prompts_covered_and_uncovered_days():
     assert "outside the history's span" in line
 
 
+def test_an_unprompted_day_reports_the_promptless_record_days_it_is_read_against():
+    """A day with no prompt is not a day without work, and the corpus can say so.
+
+    On the machine this was measured on, most days that hold a record hold no
+    prompt, so the old clause ("nothing local shows work on it") asserted more
+    than the store can witness. The join now carries the neighbouring count.
+    """
+    settlement = absent_settlement([("2026-10-02", 300)])
+    capture = capture_block(["2026-10-01"], ("2026-10-01", "2026-10-02"))
+    capture["record_dates"] = [
+        "2026-10-01",
+        "2026-10-03",
+        "2026-10-04",
+        "2026-10-05",
+    ]
+
+    join = quotamirror.absent_prompts(settlement, capture)
+    line = quotamirror._absent_prompt_line(join)
+
+    assert join["record_days"] == 4
+    assert join["record_days_without_prompts"] == 3
+    assert "nothing local shows work" not in line
+    assert "3 of the 4 day(s) holding a record hold no prompt" in line
+    assert "1 hold none" in line
+
+
+def test_a_capture_without_record_days_does_not_claim_the_base_rate():
+    """An older payload carries no record days; the line must not invent them."""
+    settlement = absent_settlement([("2026-10-02", 300)])
+    join = quotamirror.absent_prompts(
+        settlement, capture_block(["2026-10-01"], ("2026-10-01", "2026-10-02"))
+    )
+
+    line = quotamirror._absent_prompt_line(join)
+
+    assert "nothing local shows work" not in line
+    assert "not measured" in line
+    assert "hold no prompt" not in line
+
+
 def test_a_fully_covered_join_says_nothing_about_a_span():
     settlement = absent_settlement([("2026-10-01", 500), ("2026-10-02", 300)])
     join = quotamirror.absent_prompts(
@@ -221,3 +261,49 @@ def test_capture_keeps_the_prompt_days_and_the_unwitnessed_billed_days(tmp_path)
         "2026-10-14",
         "2026-10-16",
     ]
+
+
+def test_capture_keeps_the_record_days_the_prompt_days_are_weighed_against(tmp_path):
+    """The join needs the days that hold a record, not only the days that hold a prompt.
+
+    Without them the census can say a day has no prompt but not how often a day
+    with no prompt still holds a record - the count that stops "no prompt" from
+    being read as "no work".
+    """
+    projects = tmp_path / "projects"
+    folder = Path(projects) / quotamirror.project_dir_name("/Users/dev/api")
+    folder.mkdir(parents=True)
+    written = {"2026-10-01": 2, "2026-10-02": 1}
+    for day, count in written.items():
+        with (folder / f"{day}.jsonl").open("w") as handle:
+            for i in range(count):
+                handle.write(
+                    json.dumps({"timestamp": f"{day}T0{i}:00:00Z", "type": "user"})
+                    + "\n"
+                )
+    history = tmp_path / "history.jsonl"
+    with history.open("w") as handle:
+        handle.write(
+            json.dumps(
+                {
+                    "display": "prompt",
+                    "project": "/Users/dev/api",
+                    "sessionId": "s1",
+                    "timestamp": quotamirror.epoch_millis("2026-10-01"),
+                }
+            )
+            + "\n"
+        )
+    cache = {
+        "version": 5,
+        "lastComputedDate": "2026-10-02",
+        "dailyActivity": [
+            {"date": day, "messageCount": 1} for day in ("2026-10-01", "2026-10-02")
+        ],
+        "dailyModelTokens": [],
+        "modelUsage": {},
+    }
+
+    block = quotamirror.capture_census(cache, projects, history)
+
+    assert block["record_dates"] == ["2026-10-01", "2026-10-02"]

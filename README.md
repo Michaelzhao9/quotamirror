@@ -728,8 +728,9 @@ group lines print billed and recorded tokens and add back to the receipt's own d
   settlement    absent 9 day(s): 5,000,000,000 billed, no record at all
   settlement    of the 9 absent day(s), 7 hold a prompt typed that day, so work
                 was asked for and no usage record of it survives; 1 hold none on
-                a day the history covers, so nothing local shows work on it; 1
-                sit outside the history's span 2026-02-10..2026-11-11, where a
+                a day the history covers, which is not a day without work here:
+                19 of the 28 day(s) holding a record hold no prompt; 1 sit
+                outside the history's span 2026-02-10..2026-11-11, where a
                 missing prompt is not evidence
   settlement    no count 1 day(s): 250,000 billed, the receipt counts no tool call
   settlement    1 complete day below the floor cannot settle anything
@@ -761,14 +762,24 @@ Since 0.73.0 the `absent` group is joined to the days the prompt history covers,
 record at all" is a fact about this corpus rather than about the day. Each absent day is placed in
 exactly one state: `prompted` (the history holds a prompt typed that day, so work was asked for and
 no usage record of it survives), `unprompted` (the day sits inside the span the history covers and
-holds no prompt, so nothing local shows work on it), or `uncovered` (the day sits outside that
-span, where a missing prompt is not evidence of anything). The third state is the point: a history
-that starts after the receipt would otherwise read every earlier day as idle. The join adds no new
-read — the census is measured anyway — and reads no prompt text and no project path, only dates.
-What it cannot say: `unprompted` is not "nobody worked", because the history records prompts typed
-into one client, so a day billed with no prompt may be a queued run or another harness; and a
-prompt that produced no tokens (an aborted turn) is indistinguishable from one whose records were
-removed.
+holds no prompt), or `uncovered` (the day sits outside that span, where a missing prompt is not
+evidence of anything). The third state is the point: a history that starts after the receipt would
+otherwise read every earlier day as idle. The join adds no new read — the census is measured anyway
+— and reads no prompt text and no project path, only dates.
+
+Until 0.74.0 the `unprompted` clause ended "so nothing local shows work on it", and that was an
+inference the store cannot carry. The history records prompts a person typed into one client: every
+one of its entries on this machine carries exactly `display`, `pastedContents`, `project`,
+`sessionId` and `timestamp` — no field names how the run was started, so a queued or non-interactive
+run is not marked, and a day with no prompt is not a day with no work. Rather than guess, the join
+now reports the neighbouring count on the same corpus: of the days that *do* hold a record, how many
+hold no prompt. Here 39 of 58 do, so the screen prints that base rate next to the claim instead of
+the claim alone. A capture payload that carries no record days (an older reading) says the base rate
+is not measured rather than printing a zero.
+
+What it cannot say: whether a particular unprompted absent day was a queued run, another harness, or
+genuinely idle — the count bounds the inference, it does not resolve the day. And a prompt that
+produced no tokens (an aborted turn) is indistinguishable from one whose records were removed.
 
 ### `capture` — was a day with no transcript captured or never written?
 

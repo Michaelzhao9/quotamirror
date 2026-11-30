@@ -9075,6 +9075,7 @@ def capture_census(cache, projects_root, history_path):
         "billed_days_without_records": 0,
         "no_record_billed_days": [],
         "prompt_dates": [],
+        "record_dates": [],
         "history_window": None,
         "of_which_prompted": 0,
         "of_which_unwitnessed": 0,
@@ -9148,6 +9149,11 @@ def capture_census(cache, projects_root, history_path):
     # day at a time. A count alone would force every reader to re-read the
     # history to ask which days it meant.
     block["prompt_dates"] = sorted(all_prompt_days)
+    # Same reason as prompt_dates: the join weighs one day against the other
+    # store's day, so the days themselves travel rather than a bare count.
+    block["record_dates"] = sorted(
+        {day for bucket in corpus.values() for day in bucket}
+    )
     block["history_window"] = (
         [min(all_prompt_days), max(all_prompt_days)] if all_prompt_days else None
     )
@@ -9216,6 +9222,8 @@ def absent_prompts(settlement, capture):
         "counts": {name: 0 for name in ABSENT_PROMPT_STATES},
         "tokens": {name: 0 for name in ABSENT_PROMPT_STATES},
         "history_window": None,
+        "record_days": 0,
+        "record_days_without_prompts": 0,
     }
     if not settlement or not settlement.get("available"):
         block["reason"] = (
@@ -9253,6 +9261,9 @@ def absent_prompts(settlement, capture):
     block["available"] = True
     block["history_window"] = [first, last]
     known = set(dates)
+    record_days = {str(day) for day in capture.get("record_dates") or []}
+    block["record_days"] = len(record_days)
+    block["record_days_without_prompts"] = len(record_days - known)
     for row in rows:
         day = str(row.get("day"))
         billed = int(row.get("billed") or 0)
@@ -9283,10 +9294,21 @@ def _absent_prompt_line(join):
             "and no usage record of it survives"
         )
     if counts["unprompted"]:
-        parts.append(
-            f"{counts['unprompted']} hold none on a day the history covers, so nothing "
-            "local shows work on it"
-        )
+        stem = f"{counts['unprompted']} hold none on a day the history covers"
+        if join.get("record_days"):
+            # The neighbouring count, on the same corpus: absence of a prompt
+            # is not absence of work, and here is how often the two parted.
+            stem += (
+                ", which is not a day without work here: "
+                f"{join['record_days_without_prompts']} of the "
+                f"{join['record_days']} day(s) holding a record hold no prompt"
+            )
+        else:
+            stem += (
+                ", and how often a day without a prompt still holds a record is "
+                "not measured here"
+            )
+        parts.append(stem)
     if counts["uncovered"]:
         first, last = join["history_window"]
         parts.append(
