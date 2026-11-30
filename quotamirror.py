@@ -5161,6 +5161,185 @@ def cell_axis(billed_by_model, record_cells, deduped_cells, floor, tol):
     return block
 
 
+NAME_BANDS = ("paired", "apart", "no_sibling")
+
+
+def _name_parts(name):
+    return [part for part in str(name or "").split("-") if part]
+
+
+def _same_family(first, second):
+    """Say whether two model names are versions of one model, not two models.
+
+    The cell axis can only bucket a cell the receipt named, so a name one table
+    carries and the other never mentions has no row anywhere. Two names are one
+    family when they differ only in their last hyphen segment
+    (claude-fable-5-1 / claude-fable-5-2, claude-opus-4-7 / claude-opus-4-8),
+    or when one is a prefix of the other at a segment boundary with at least
+    three segments shared (claude-sonnet-5 inside claude-sonnet-5-5). A vendor
+    prefix alone (claude-haiku-*) is not a family: that would make every model
+    of one vendor a candidate for every other.
+    """
+    left, right = _name_parts(first), _name_parts(second)
+    if not left or not right or left == right:
+        return False
+    if left[:-1] == right[:-1] and len(left) > 1:
+        return True
+    short, long = (left, right) if len(left) <= len(right) else (right, left)
+    return len(short) >= 3 and long[: len(short)] == short
+
+
+def name_axis(billed_by_model, record_cells, tol):
+    """Compare the model NAMES the two tables carry, not just their sums.
+
+    Every axis above is a sum over names: the cell axis can only bucket a cell
+    the receipt stated, so a name that one table carries and the other never
+    mentions leaves no row, and the question "is this spend missing, or is it
+    the same spend under a different name" cannot be asked of any existing
+    line. It can be asked here, because both tables name models and both carry
+    a quantity per name.
+
+    A one-sided name is reported with the nearest name from the other table
+    when one belongs to the same family, together with both quantities and
+    their factor. `paired` means the two quantities agree inside the same
+    tolerance this screen judges every other pair by - it is evidence that a
+    name changed, not proof that the spend is the same, so the two figures are
+    always printed beside each other. `apart` means the family name is there
+    and the quantities disagree. `no_sibling` means no name on the other table
+    belongs to the family at all.
+
+    The basis is the transcript record sum, the same figure this receipt's day
+    table was measured to be.
+    """
+    block = {
+        "available": False,
+        "verdict": "not_measured",
+        "reason": None,
+        "basis": "record_sum",
+        "tolerance": tol,
+        "receipt_names": 0,
+        "record_names": 0,
+        "shared_names": 0,
+        "rows": [],
+        "one_sided": [],
+        "one_sided_receipt_tokens": 0,
+        "one_sided_record_tokens": 0,
+    }
+    receipt = {}
+    for models in (billed_by_model or {}).values():
+        for name, tokens in (models or {}).items():
+            value = int(tokens or 0)
+            if value:
+                receipt[name] = receipt.get(name, 0) + value
+    records = {}
+    for models in (record_cells or {}).values():
+        for name, tokens in (models or {}).items():
+            value = int(tokens or 0)
+            if value:
+                records[name] = records.get(name, 0) + value
+    if not receipt:
+        block["reason"] = (
+            "this receipt's per-day per-model table names no model with tokens, so no name "
+            "of the bill can be looked for in the corpus"
+        )
+        return block
+    if not records:
+        block["reason"] = (
+            "the transcripts name no model with tokens, so there is no name to compare the "
+            "receipt's names against"
+        )
+        return block
+    block["receipt_names"] = len(receipt)
+    block["record_names"] = len(records)
+    rows = []
+    for name in sorted(set(receipt) | set(records)):
+        billed = receipt.get(name, 0)
+        written = records.get(name, 0)
+        if billed and written:
+            sides = "both"
+        elif billed:
+            sides = "receipt_only"
+        else:
+            sides = "records_only"
+        row = {
+            "name": name,
+            "sides": sides,
+            "receipt_tokens": billed,
+            "record_tokens": written,
+            "sibling": None,
+            "sibling_tokens": 0,
+            "ratio": None,
+            "band": None,
+        }
+        if sides != "both":
+            other = receipt if sides == "records_only" else records
+            own = written if sides == "records_only" else billed
+            candidates = [name_ for name_ in other if _same_family(name, name_)]
+            candidates.sort(
+                key=lambda name_: (
+                    -len(
+                        [
+                            part
+                            for part, other_part in zip(_name_parts(name_), _name_parts(name))
+                            if part == other_part
+                        ]
+                    ),
+                    -other[name_],
+                )
+            )
+            if candidates:
+                sibling = candidates[0]
+                sibling_tokens = other[sibling]
+                ratio = own / sibling_tokens if sibling_tokens else None
+                row["sibling"] = sibling
+                row["sibling_tokens"] = sibling_tokens
+                row["ratio"] = round(ratio, 4) if ratio is not None else None
+                row["band"] = (
+                    "paired"
+                    if ratio is not None and abs(ratio - 1) <= tol
+                    else "apart"
+                )
+            else:
+                row["band"] = "no_sibling"
+        rows.append(row)
+    block["rows"] = rows
+    block["shared_names"] = sum(1 for row in rows if row["sides"] == "both")
+    one_sided = [row for row in rows if row["sides"] != "both"]
+    block["one_sided"] = one_sided
+    # The two sides are different tables: a receipt-only figure and a
+    # records-only figure are two quantities, and one sum over both would be a
+    # number that names neither.
+    block["one_sided_receipt_tokens"] = sum(
+        row["receipt_tokens"] for row in one_sided if row["sides"] == "receipt_only"
+    )
+    block["one_sided_record_tokens"] = sum(
+        row["record_tokens"] for row in one_sided if row["sides"] == "records_only"
+    )
+    block["available"] = True
+    paired = [row for row in one_sided if row["band"] == "paired"]
+    if not one_sided:
+        block["verdict"] = "names_agree"
+        block["reason"] = (
+            f"all {block['shared_names']} model name(s) in the receipt's table also appear "
+            "in the corpus"
+        )
+    elif paired:
+        block["verdict"] = "name_pairs_found"
+        block["reason"] = (
+            f"{len(one_sided)} name(s) sit on one table only, and {len(paired)} of them hold a "
+            "quantity a same-family name holds on the other table to within the tolerance -- "
+            "evidence of one spend under two names, not proof, which is why both figures are "
+            "printed"
+        )
+    else:
+        block["verdict"] = "one_sided_names"
+        block["reason"] = (
+            f"{len(one_sided)} name(s) sit on one table only and none of them has a "
+            "same-family name holding the same quantity on the other table"
+        )
+    return block
+
+
 def _witness_rows(billed_days, record_sum, floor, tol, unmeasured=()):
     """Classify each billed day that reaches the floor. Returns (rows, receipt_total).
 
@@ -7031,6 +7210,7 @@ def _quiet_meter_check(
     block["cells"] = cell_axis(
         billed_by_model or {}, record_cells or {}, transcript_by_model or {}, floor, tol
     )
+    block["names"] = name_axis(billed_by_model or {}, record_cells or {}, tol)
     block["settlement"] = capture_settlement(
         billed_days or {},
         receipt_tools or {},
@@ -7826,6 +8006,42 @@ def _store_lines(block, width=80):
     return lines
 
 
+def _factor(ratio):
+    """Render a factor so a tiny one is not printed as zero.
+
+    `0.000x` is the shape this screen refuses elsewhere (a share below 0.01%
+    prints `<0.01%`): the digits stop before the number does, and a reader
+    cannot see whether the smaller side holds hundreds of tokens or none.
+    """
+    if ratio is None:
+        return "no factor"
+    if ratio < 0.01:
+        return "<0.01x"
+    return f"{ratio:.3f}x"
+
+
+def _name_row(row, tol):
+    """One printed row for a model name that sits on one table only.
+
+    Both quantities are printed whenever a same-family name exists: the factor
+    is the claim, and a reader cannot check it against a single number.
+    """
+    side = "records only" if row["sides"] == "records_only" else "receipt only"
+    other = "receipt" if row["sides"] == "records_only" else "records"
+    own = row["record_tokens"] if row["sides"] == "records_only" else row["receipt_tokens"]
+    if row["band"] == "no_sibling":
+        return (
+            f"      {side} {row['name']} {_fmt(own)} -- no name on the {other} side "
+            "belongs to its family"
+        )
+    word = "inside" if row["band"] == "paired" else "outside"
+    return (
+        f"      {side} {row['name']} {_fmt(own)} vs {row['sibling']} "
+        f"{_fmt(row['sibling_tokens'])} on the {other} ({_factor(row['ratio'])}, {word} the "
+        f"{tol:.1%} band)"
+    )
+
+
 def render_quiet(payload):
     lines = ["SILENT DAYS (which days are quiet, and which only look quiet)", ""]
     lines.append(f"  receipt     {_range(*payload['receipt_span']) if payload['receipt_span'] else 'none'}")
@@ -8035,6 +8251,24 @@ def render_quiet(payload):
                     "written"
                 )
             lines.append(f"    cells verdict {cells['verdict']} -- {cells['reason']}")
+        names = block.get("names") or {}
+        if names.get("available"):
+            one = names.get("one_sided") or []
+            if not one:
+                lines.append(
+                    f"    by name      all {names['shared_names']} model name(s) sit on both tables"
+                )
+            else:
+                lines.append(
+                    f"    by name      {len(one)} of {len(names['rows'])} name(s) sit on one "
+                    f"table only: {_fmt(names['one_sided_record_tokens'])} token(s) on the "
+                    f"records side, {_fmt(names['one_sided_receipt_tokens'])} on the receipt"
+                )
+                for row in one[:3]:
+                    lines.append(_name_row(row, names.get("tolerance") or 0.02))
+                if len(one) > 3:
+                    lines.append(f"      +{len(one) - 3} more name(s)")
+            lines.append(f"    names verdict {names['verdict']} -- {names['reason']}")
         witness = block.get("witness") or {}
         if witness.get("available"):
             # The ratios above divide by the records that survive, not by the
