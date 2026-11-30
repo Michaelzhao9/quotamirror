@@ -773,9 +773,10 @@ one of its entries on this machine carries exactly `display`, `pastedContents`, 
 `sessionId` and `timestamp` — no field names how the run was started, so a queued or non-interactive
 run is not marked, and a day with no prompt is not a day with no work. Rather than guess, the join
 now reports the neighbouring count on the same corpus: of the days that *do* hold a record, how many
-hold no prompt. Here 39 of 58 do, so the screen prints that base rate next to the claim instead of
-the claim alone. A capture payload that carries no record days (an older reading) says the base rate
-is not measured rather than printing a zero.
+hold no prompt. Here 39 of 58 do — counted over the whole transcript corpus rather than only the
+receipt's window, where the same ratio is 14 of 29 — so the screen prints that base rate next to the
+claim instead of the claim alone. A capture payload that carries no record days (an older reading)
+says the base rate is not measured rather than printing a zero.
 
 What it cannot say: whether a particular unprompted absent day was a queued run, another harness, or
 genuinely idle — the count bounds the inference, it does not resolve the day. And a prompt that
