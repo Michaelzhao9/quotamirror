@@ -9073,6 +9073,9 @@ def capture_census(cache, projects_root, history_path):
         "unmatched_projects": 0,
         "billed_days": 0,
         "billed_days_without_records": 0,
+        "no_record_billed_days": [],
+        "prompt_dates": [],
+        "history_window": None,
         "of_which_prompted": 0,
         "of_which_unwitnessed": 0,
         "records": 0,
@@ -9141,7 +9144,15 @@ def capture_census(cache, projects_root, history_path):
         if isinstance(row, dict) and row.get("date")
     }
     block["billed_days"] = len(billed)
+    # The days themselves travel with the counts so a later axis can join one
+    # day at a time. A count alone would force every reader to re-read the
+    # history to ask which days it meant.
+    block["prompt_dates"] = sorted(all_prompt_days)
+    block["history_window"] = (
+        [min(all_prompt_days), max(all_prompt_days)] if all_prompt_days else None
+    )
     empty = sorted(day for day in billed if not any(day in bucket for bucket in corpus.values()))
+    block["no_record_billed_days"] = empty
     block["billed_days_without_records"] = len(empty)
     block["of_which_prompted"] = len([day for day in empty if day in all_prompt_days])
     block["of_which_unwitnessed"] = len([day for day in empty if day not in all_prompt_days])
@@ -9173,6 +9184,116 @@ def capture_census(cache, projects_root, history_path):
             "its prompt days"
         )
     return block
+
+
+ABSENT_PROMPT_STATES = ("prompted", "unprompted", "uncovered")
+
+
+def absent_prompts(settlement, capture):
+    """Join the settlement's absent days to the days the prompt history covers.
+
+    `settlement` places the bill on days the corpus holds nothing of, and that
+    group is the largest block of spend no other axis divides by anything. The
+    capture census reads a second local store, so each absent day can be asked
+    one question: was a prompt typed that day?
+
+    Three answers, and a fourth non-answer:
+
+    * `prompted` - the history holds a prompt on that day, so work was asked for
+      and no usage record of it survives;
+    * `unprompted` - the day sits inside the span the history covers and holds
+      no prompt, so nothing local shows work on it;
+    * `uncovered` - the day sits outside that span, where a missing prompt is
+      not evidence of anything.
+
+    `uncovered` exists so a history that starts after the receipt cannot be read
+    as an idle person. Nothing here reads a prompt's text or its project path.
+    """
+    block = {
+        "available": False,
+        "reason": None,
+        "days": [],
+        "counts": {name: 0 for name in ABSENT_PROMPT_STATES},
+        "tokens": {name: 0 for name in ABSENT_PROMPT_STATES},
+        "history_window": None,
+    }
+    if not settlement or not settlement.get("available"):
+        block["reason"] = (
+            "the settlement was not measured on this receipt, so no absent day is named "
+            "to join a prompt against"
+        )
+        return block
+    rows = [
+        row
+        for row in settlement.get("days") or []
+        if row.get("state") == "absent" and int(row.get("billed") or 0) > 0
+    ]
+    if not rows:
+        block["reason"] = (
+            "no day in this receipt bills without a record, so there is no absent day a "
+            "prompt could be joined to"
+        )
+        return block
+    if not capture or not capture.get("available"):
+        block["reason"] = (
+            (capture or {}).get("reason")
+            or "the prompt history was not read, so whether work happened on an absent "
+            "day is not answered here"
+        )
+        return block
+    dates = sorted({str(day) for day in capture.get("prompt_dates") or []})
+    if not dates:
+        block["reason"] = (
+            "the prompt history was read without recording which days it covers, so a "
+            "missing prompt cannot be told apart from an uncovered day"
+        )
+        return block
+    window = capture.get("history_window") or [dates[0], dates[-1]]
+    first, last = str(window[0]), str(window[1])
+    block["available"] = True
+    block["history_window"] = [first, last]
+    known = set(dates)
+    for row in rows:
+        day = str(row.get("day"))
+        billed = int(row.get("billed") or 0)
+        if day in known:
+            state = "prompted"
+        elif day < first or day > last:
+            state = "uncovered"
+        else:
+            state = "unprompted"
+        block["days"].append({"day": day, "billed": billed, "prompt": state})
+        block["counts"][state] += 1
+        block["tokens"][state] += billed
+    return block
+
+
+def _absent_prompt_line(join):
+    """One sentence over the join, saying which side of the history each day is on."""
+    if not join or not join.get("available"):
+        return ""
+    counts = join["counts"]
+    total = sum(counts.values())
+    if not total:
+        return ""
+    parts = []
+    if counts["prompted"]:
+        parts.append(
+            f"{counts['prompted']} hold a prompt typed that day, so work was asked for "
+            "and no usage record of it survives"
+        )
+    if counts["unprompted"]:
+        parts.append(
+            f"{counts['unprompted']} hold none on a day the history covers, so nothing "
+            "local shows work on it"
+        )
+    if counts["uncovered"]:
+        first, last = join["history_window"]
+        parts.append(
+            f"{counts['uncovered']} sit outside the history's span {first}..{last}, "
+            "where a missing prompt is not evidence"
+        )
+    return f"of the {total} absent day(s), " + "; ".join(parts)
 
 
 def _wrap(prefix, text, width=80):
@@ -9354,6 +9475,12 @@ def _settlement_lines(block):
                 f"{held}",
             )
         )
+        if state == "absent" and block.get("absent_prompts"):
+            # "no record at all" is a fact about this corpus, not about the day:
+            # the history can say whether anything was asked for that day.
+            join_line = _absent_prompt_line(block["absent_prompts"])
+            if join_line:
+                lines.extend(_wrap(prefix, join_line))
         if state == "partial":
             # A partial day is short of records AND short of tokens, and the two
             # shortfalls are not the same number. Printing only the amounts lets
@@ -10018,6 +10145,15 @@ def main(argv=None):
             # to reach the sentence the check already wrote - otherwise the
             # capture row answers a question the line above calls unanswered.
             close_capture_gap(arbitration, arbitration["capture"])
+            # The two blocks describe the same days from opposite sides: the
+            # settlement names the days that bill with no record, the census
+            # names the days the history covers. Joined here, once, where both
+            # are already measured - no second read of either store.
+            settlement = arbitration.get("settlement")
+            if isinstance(settlement, dict):
+                settlement["absent_prompts"] = absent_prompts(
+                    settlement, arbitration["capture"]
+                )
         if args.json:
             print(json.dumps(payload, indent=2, sort_keys=True))
         else:

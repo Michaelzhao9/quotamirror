@@ -723,17 +723,22 @@ group lines print billed and recorded tokens and add back to the receipt's own d
 ```
   settlement    16 of 38 day(s) settled: every tool call the receipt counted is
                 in the corpus and the bill matches
-  settlement    complete 17 day(s): 7,055,251,166 billed, 7,055,251,166 recorded
-  settlement    partial 11 day(s): 18,463,087,709 billed, 1,421,824,961 recorded
-  settlement    absent 9 day(s): 11,170,277,057 billed, no record at all
-  settlement    no count 1 day(s): 257,326 billed, the receipt counts no tool call
+  settlement    complete 17 day(s): 4,000,000,000 billed, 4,000,000,000 recorded
+  settlement    partial 11 day(s): 9,000,000,000 billed, 700,000,000 recorded
+  settlement    absent 9 day(s): 5,000,000,000 billed, no record at all
+  settlement    of the 9 absent day(s), 7 hold a prompt typed that day, so work
+                was asked for and no usage record of it survives; 1 hold none on
+                a day the history covers, so nothing local shows work on it; 1
+                sit outside the history's span 2026-02-10..2026-11-11, where a
+                missing prompt is not evidence
+  settlement    no count 1 day(s): 250,000 billed, the receipt counts no tool call
   settlement    1 complete day below the floor cannot settle anything
   settlement    capture_settles_gap: every captured day matches its records to
                 the token, and the whole remaining gap sits on days the corpus
                 holds only part of, or none of
 ```
 
-Those four groups sum to 36,688,873,258 — the day table's own total, to the token. The row exists
+Those four groups sum to 18,250,250,000 — the day table's own total, to the token. The row exists
 because it makes the 3.01x factor falsifiable instead of mysterious: on the days where the corpus
 holds every call, the bill equals the record sum exactly (a residual gap of 0), so the whole
 shortfall sits on days the corpus holds part of or none of. If a complete day ever missed its own
@@ -751,6 +756,19 @@ which is the same as saying the *missing* calls carry 1.02x the tokens per call 
 present. So on partial days the token loss tracks the call loss almost exactly: what is missing is
 records, not a heavier model hiding behind the same call count. The pairwise ratio is only printed
 as two shares; a single number here would be a quotient over a denominator the reader cannot see.
+
+Since 0.73.0 the `absent` group is joined to the days the prompt history covers, because "no
+record at all" is a fact about this corpus rather than about the day. Each absent day is placed in
+exactly one state: `prompted` (the history holds a prompt typed that day, so work was asked for and
+no usage record of it survives), `unprompted` (the day sits inside the span the history covers and
+holds no prompt, so nothing local shows work on it), or `uncovered` (the day sits outside that
+span, where a missing prompt is not evidence of anything). The third state is the point: a history
+that starts after the receipt would otherwise read every earlier day as idle. The join adds no new
+read — the census is measured anyway — and reads no prompt text and no project path, only dates.
+What it cannot say: `unprompted` is not "nobody worked", because the history records prompts typed
+into one client, so a day billed with no prompt may be a queued run or another harness; and a
+prompt that produced no tokens (an aborted turn) is indistinguishable from one whose records were
+removed.
 
 ### `capture` — was a day with no transcript captured or never written?
 
