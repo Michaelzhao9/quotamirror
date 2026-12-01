@@ -141,14 +141,64 @@ def test_the_general_limit_states_the_two_blind_spots_separately():
 
 
 def test_the_unpaired_reason_is_printed_within_the_width():
+    """One side under the prefix only: the short side is the one worth naming."""
     chain = quotamirror.reading_chain(
         [
             reading([entry("old.jsonl", 120, "d1", "d1")]),
             reading([entry("old.jsonl", 120, "d1", "d1")]),
         ],
-        reading([entry("new.jsonl", 300, "d2", "d2")]),
+        reading([entry("new.jsonl", PREFIX + 900, "d2", "h2")]),
     )
     lines = quotamirror._chain_lines(chain, width=80)
-    rendered = "\n".join(lines)
-    assert "under the 4 KiB prefix" in rendered
+    flat = " ".join("\n".join(lines).split())
+    assert "old.jsonl left at 120 bytes, under the 4 KiB prefix" in flat
     assert max(len(line) for line in lines) <= 80
+
+
+def test_one_name_each_way_with_both_under_the_prefix_says_both_were_read_in_full():
+    """Under 4 KiB on *both* sides the narrow-axis sentence is wrong twice over.
+
+    It names a single short side and says no byte of it survived, which reads as
+    if the other side still had part of an axis left to compare. Both heads are
+    that file's whole content, so the difference is total on both ends - and the
+    two names still cannot be tied to one file.
+    """
+    chain = quotamirror.reading_chain(
+        [reading([entry("old.jsonl", 400, "d1", "d1")])],
+        reading([entry("new.jsonl", 900, "d2", "d2")]),
+    )
+    pair = chain["names"]["unpaired_pairs"][0]
+    assert pair["reason"] == "below_prefix"
+    assert (pair["size_from"], pair["size"]) == (400, 900)
+    text = quotamirror._unpaired_text(pair)
+    assert text.startswith("both sides were under the 4 KiB prefix (400 -> 900 bytes)")
+    assert "each head hash is that file's whole content" in text
+    assert "no byte of it survived" not in text
+
+
+def test_one_name_each_way_with_only_one_side_under_the_prefix_keeps_the_short_side():
+    chain = quotamirror.reading_chain(
+        [reading([entry("old.jsonl", 400, "d1", "d1")])],
+        reading([entry("new.jsonl", PREFIX + 900, "d2", "h2")]),
+    )
+    pair = chain["names"]["unpaired_pairs"][0]
+    assert pair["reason"] == "below_prefix"
+    assert pair["short_side"] == "from"
+    text = quotamirror._unpaired_text(pair)
+    assert "old.jsonl left at 400 bytes, under the 4 KiB prefix" in text
+    assert "no byte of it survived" in text
+
+
+def test_the_both_under_the_prefix_reason_keeps_its_whole_sentence_at_80_columns():
+    chain = quotamirror.reading_chain(
+        [
+            reading([entry("old.jsonl", 400, "d1", "d1")]),
+            reading([entry("old.jsonl", 400, "d1", "d1")]),
+        ],
+        reading([entry("new.jsonl", 900, "d2", "d2")]),
+    )
+    lines = quotamirror._chain_lines(chain, width=80)
+    flat = " ".join("\n".join(lines).split())
+    assert max(len(line) for line in lines) <= 80
+    assert "both sides were under the 4 KiB prefix (400 -> 900 bytes)" in flat
+    assert "a delete beside a create read the same" in flat

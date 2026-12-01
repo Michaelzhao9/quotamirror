@@ -6493,6 +6493,19 @@ def _unpaired_text(pair):
     came = str(pair["to"])
     reason = pair.get("reason")
     if reason == "below_prefix":
+        size_from = pair.get("size_from") or 0
+        size_now = pair.get("size") or 0
+        if size_from < HEAD_PREFIX_BYTES and size_now < HEAD_PREFIX_BYTES:
+            # Naming one short side would imply the other still had an axis to
+            # compare. When both are under the prefix, both heads are complete
+            # files and the two readings are total on either end.
+            return (
+                f"both sides were under the 4 KiB prefix ({size_from:,} -> {size_now:,} bytes)"
+                " -- each head hash is that file's whole content, so both were read in full "
+                "and any difference is a total one; the two names are still not tied to one "
+                "file, because a rewrite under a new name and a delete beside a create read "
+                "the same"
+            )
         if pair.get("short_side") == "to":
             line = (
                 f"{came} entered at {pair['size']:,} bytes, under the 4 KiB prefix "

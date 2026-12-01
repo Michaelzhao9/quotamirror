@@ -654,8 +654,11 @@ The limit is the prefix itself: a rename that also rewrites bytes inside the fir
 file shorter than 4 KiB (whose prefix is its whole content), still reads as one name leaving while
 another enters. What the line now says is *which* limit it hit. A single leaving name beside a
 single entering one is printed with its own reason - `rewrite inside the first 4 KiB`, or `below
-the 4 KiB prefix, where the head hash is the whole file, so any change to it is a total change` -
-and when more than one name sits on either side the counts are given per side, because nothing can
+the 4 KiB prefix`, with the shorter side named - and when *both* sides are under that prefix the
+line says that instead of naming one of them: both heads were whole files, so both readings are
+total on either end and the difference is total too. Naming only the smaller file there would read
+as if the other still had part of an axis left to compare. When more than one name sits on either
+side the counts are given per side, because nothing can
 say which left with which: a candidate pair is never printed as a pair. `--json` carries
 `unpaired_pairs`, `unpaired_counts` and `unpaired_unnamed`. A reading taken by 0.64.0 or earlier
 carries no prefix hash, so a comparison against it falls back to the whole-file rule and prints the
