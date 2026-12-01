@@ -71,22 +71,22 @@ def scan_of(tmp_path, files):
 def wide_payload(tmp_path):
     """A payload whose numbers are the size real receipts carry.
 
-    Every figure here is synthetic, but the digit count is the one that pushed
-    a real screen past the width: the defect is about how many characters a
-    total occupies, not about what it counts.
+    Every figure here is synthetic and deliberately not any receipt's own
+    total; the digit count is the one that pushed a real screen past the width:
+    the defect is about how many characters a total occupies, not what it counts.
     """
     scan = scan_of(
         tmp_path,
         {
             "a.jsonl": [
-                usage_line("m1", "2026-05-04T10:00:00Z", 36688873258),
+                usage_line("m1", "2026-05-04T10:00:00Z", 36412785904),
                 usage_line("m2", "2026-05-05T10:00:00Z", 1234567890),
             ]
         },
     )
     cache = cache_with(
-        [("2026-05-04", 36688873258), ("2026-05-05", 1234567890), ("2026-05-06", 5555555)],
-        messages=18962,
+        [("2026-05-04", 36412785904), ("2026-05-05", 1234567890), ("2026-05-06", 5555555)],
+        messages=17394,
     )
     return quotamirror.quiet_days(cache, scan)
 
@@ -193,7 +193,7 @@ def test_a_billed_day_with_no_record_is_said_on_one_line(tmp_path):
     )
     cache = cache_with(
         [("2026-05-04", 1000000), ("2026-05-05", 991588155), ("2026-05-06", 1000000)],
-        messages=18962,
+        messages=17394,
     )
     screen = quotamirror.render_quiet(quotamirror.quiet_days(cache, scan))
     rows = [line for line in screen.splitlines() if line.strip().startswith("2026-05-05")]
