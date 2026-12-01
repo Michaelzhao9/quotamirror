@@ -5993,6 +5993,71 @@ def _pair_moves(added, removed, now_index, prior_index):
     return moved, left_added, left_removed, len(ambiguous_names), grown
 
 
+def _unpaired_notes(gone, came, prior_index, now_index):
+    """Say why a leave beside an enter was not paired, instead of one sentence.
+
+    Two different blind spots used to be described together: a rename that
+    rewrote bytes inside the first 4 KiB, and a file under that prefix whose
+    whole content changed. They are not the same evidence - in the second one
+    the head hash *is* the whole file, so a disagreement is a total change, not
+    a narrow gap - and a reader looking at one unpaired row needs to know which
+    one they are in.
+
+    The counts are always available and are per name, not per pair: when two
+    names leave and two enter, nothing here can say which left with which, so
+    they are counted by side and never paired into a guess. A single name on
+    each side is still only a *candidate* pair - the note says why no axis
+    matched, never that the two are one file.
+    """
+    counts = {
+        "left": len(gone),
+        "entered": len(came),
+        "left_below_prefix": 0,
+        "left_at_or_above": 0,
+        "entered_below_prefix": 0,
+        "entered_at_or_above": 0,
+        "without_prefix_hash": 0,
+        "steps": 0,
+    }
+    for side, names, index in (
+        ("left", gone, prior_index),
+        ("entered", came, now_index),
+    ):
+        for name in names:
+            row = index.get(name) or {}
+            if not row.get("head"):
+                counts["without_prefix_hash"] += 1
+            elif (row.get("size") or 0) < HEAD_PREFIX_BYTES:
+                counts[f"{side}_below_prefix"] += 1
+            else:
+                counts[f"{side}_at_or_above"] += 1
+    pairs = []
+    if len(gone) == 1 and len(came) == 1:
+        old, new = gone[0], came[0]
+        size_from = prior_index[old].get("size") or 0
+        size_now = now_index[new].get("size") or 0
+        head_from = prior_index[old].get("head")
+        head_now = now_index[new].get("head")
+        if not head_from or not head_now:
+            reason, short_side = "no_prefix", None
+        elif size_from < HEAD_PREFIX_BYTES or size_now < HEAD_PREFIX_BYTES:
+            reason = "below_prefix"
+            short_side = "from" if size_from <= size_now else "to"
+        else:
+            reason, short_side = "prefix_differs", None
+        pairs.append(
+            {
+                "from": old,
+                "to": new,
+                "reason": reason,
+                "short_side": short_side,
+                "size_from": size_from,
+                "size": size_now,
+            }
+        )
+    return counts, pairs
+
+
 def _name_changes(current, prior):
     """Name the files behind a moved digest, or say exactly why naming stopped.
 
@@ -6297,8 +6362,9 @@ _CHAIN_NAMES_LIMIT = (
     "names are relative to the transcript root; content is compared under a name that stayed "
     "(the manifest's 16-hex sha256) and between a name that left and one that entered when their "
     "bytes are identical and the match is one-to-one, or when their first 4 KiB match (a rename "
-    "that appended); a rename that also rewrites bytes inside that first 4 KiB - and any file "
-    "shorter than it - still reads as one name leaving while another enters"
+    "that appended); a leave beside an enter that no axis pairs is reported with its own reason: "
+    "a rewrite inside the first 4 KiB, or a side under the 4 KiB prefix, where the head hash is "
+    "the whole file so any change to it is total"
 )
 
 
@@ -6320,6 +6386,29 @@ def _chain_renames(named, contents):
     order = sorted(by_index)
     renames = []
     ambiguous = 0
+    unpaired = {
+        "counts": {
+            "left": 0,
+            "entered": 0,
+            "left_below_prefix": 0,
+            "left_at_or_above": 0,
+            "entered_below_prefix": 0,
+            "entered_at_or_above": 0,
+            "without_prefix_hash": 0,
+            "steps": 0,
+        },
+        "pairs": [],
+        "unnamed_counts": {
+            "left": 0,
+            "entered": 0,
+            "left_below_prefix": 0,
+            "left_at_or_above": 0,
+            "entered_below_prefix": 0,
+            "entered_at_or_above": 0,
+            "without_prefix_hash": 0,
+            "steps": 0,
+        },
+    }
     for position in range(len(order) - 1):
         before, later = order[position], order[position + 1]
         if later != before + 1:
@@ -6352,10 +6441,32 @@ def _chain_renames(named, contents):
             }
             for name in came
         }
-        moved, _left_added, _left_removed, here, _grown = _pair_moves(
+        moved, left_added, left_removed, here, _grown = _pair_moves(
             came, gone, now_index, prior_index
         )
         ambiguous += here
+        if left_added or left_removed:
+            step_counts, step_pairs = _unpaired_notes(
+                left_removed, left_added, prior_index, now_index
+            )
+            unpaired["counts"]["steps"] += 1
+            for key, value in step_counts.items():
+                if key == "steps":
+                    continue
+                unpaired["counts"][key] += value
+            if step_pairs:
+                for pair in step_pairs:
+                    pair["step"] = later
+                    unpaired["pairs"].append(pair)
+            else:
+                # Nothing here can say which name left with which, so these are
+                # counted by side and printed as counts - never paired. The step
+                # is counted too: a zero beside two departures contradicts itself.
+                unpaired["unnamed_counts"]["steps"] += 1
+                for key, value in step_counts.items():
+                    if key == "steps":
+                        continue
+                    unpaired["unnamed_counts"][key] += value
         for pair in moved:
             renames.append(
                 {
@@ -6367,7 +6478,45 @@ def _chain_renames(named, contents):
                     "grown": bool(pair.get("grown")),
                 }
             )
-    return renames, ambiguous
+    return renames, ambiguous, unpaired
+
+
+def _unpaired_text(pair):
+    """One sentence for a leave beside an enter that no axis paired.
+
+    The reason is the whole point of the row: a reader with an unexplained
+    departure needs to know whether the axis was too narrow (a rewrite inside
+    the prefix) or had nothing left to read (a file under it), because only the
+    first case leaves room for the two names to have been one file.
+    """
+    gone = str(pair["from"])
+    came = str(pair["to"])
+    reason = pair.get("reason")
+    if reason == "below_prefix":
+        if pair.get("short_side") == "to":
+            line = (
+                f"{came} entered at {pair['size']:,} bytes, under the 4 KiB prefix "
+                f"({gone} was {pair['size_from']:,})"
+            )
+        else:
+            line = (
+                f"{gone} left at {pair['size_from']:,} bytes, under the 4 KiB prefix "
+                f"({came} entered at {pair['size']:,})"
+            )
+        return (
+            line + " -- its head hash is its whole content, so no byte of it survived "
+            "to name this pair; a total rewrite and a delete beside a create read the same"
+        )
+    if reason == "prefix_differs":
+        return (
+            f"both sides are at least 4 KiB ({pair['size_from']:,} -> {pair['size']:,}) and "
+            "their first 4 KiB differ -- a rename that rewrote the prefix, or a delete beside "
+            "a create; nothing on these readings can tell which"
+        )
+    return (
+        "one side carries no 4 KiB hash (a manifest taken before that axis existed), so this "
+        "pairing was never tested"
+    )
 
 
 def _chain_names(sides):
@@ -6419,6 +6568,17 @@ def _chain_names(sides):
         "renamed_total": 0,
         "renamed_grown_total": 0,
         "renamed_ambiguous_total": 0,
+        "unpaired_pairs": [],
+        "unpaired_counts": {
+            "left": 0,
+            "entered": 0,
+            "left_below_prefix": 0,
+            "left_at_or_above": 0,
+            "entered_below_prefix": 0,
+            "entered_at_or_above": 0,
+            "without_prefix_hash": 0,
+            "steps": 0,
+        },
         "renames": [],
         "readings_named": 0,
     }
@@ -6537,7 +6697,7 @@ def _chain_names(sides):
     block["changed"] = block["entered"] + block["left"] + block["blink"]
     block["edited"] = sum(1 for row in rows if row["edited_at"])
     block["content_unmeasured"] = sum(1 for row in rows if row["content_unmeasured"])
-    renames, ambiguous_renames = _chain_renames(named, contents)
+    renames, ambiguous_renames, unpaired = _chain_renames(named, contents)
     by_name = {row["name"]: row for row in rows}
     for pair in renames:
         if pair["from"] in by_name:
@@ -6548,6 +6708,9 @@ def _chain_names(sides):
     block["renamed_total"] = len(renames)
     block["renamed_grown_total"] = sum(1 for pair in renames if pair.get("grown"))
     block["renamed_ambiguous_total"] = ambiguous_renames
+    block["unpaired_pairs"] = unpaired["pairs"]
+    block["unpaired_counts"] = unpaired["counts"]
+    block["unpaired_unnamed"] = unpaired["unnamed_counts"]
     if block["changed"]:
         block["verdict"] = "names_changed"
     elif block["edited"]:
@@ -6830,6 +6993,23 @@ def _chain_lines(chain, width=80):
                 "    renamed      ",
                 f"{names['renamed_ambiguous_total']} name(s) left while another entered with the "
                 "same bytes on one step, but the match is not one-to-one, so no rename is named",
+            )
+        for pair in (names.get("unpaired_pairs") or [])[: _CHAIN_NAME_ROWS]:
+            wrap(
+                "    unpaired     ",
+                f" {_fit_name(pair['from'], 24)} -> {_fit_name(pair['to'], 24)} on reading "
+                f"{pair['step']}, {_unpaired_text(pair)}",
+            )
+        unnamed = names.get("unpaired_unnamed") or {}
+        if unnamed.get("left") or unnamed.get("entered"):
+            wrap(
+                "    unpaired     ",
+                f"{unnamed['left']} name(s) left and {unnamed['entered']} entered on "
+                f"{unnamed['steps']} step(s) without a one-to-one candidate: "
+                f"{unnamed['left_below_prefix']} of the leaving and "
+                f"{unnamed['entered_below_prefix']} of the entering were under the 4 KiB prefix, "
+                f"{unnamed['left_at_or_above']} and {unnamed['entered_at_or_above']} at or above "
+                f"it, {unnamed['without_prefix_hash']} had no prefix hash to test",
             )
         changed = [
             item

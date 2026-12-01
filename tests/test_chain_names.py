@@ -345,7 +345,8 @@ def test_two_files_that_share_bytes_are_not_paired_into_a_rename():
 
 def test_a_rename_that_also_edits_its_bytes_is_not_paired():
     """A reading taken before 0.65.0 carries no head hash, so a rename plus an
-    edit still reads as one name leaving and another entering."""
+    edit still reads as one name leaving and another entering - and the row now
+    says the axis was absent rather than folding it into a general limit."""
     chain = quotamirror.reading_chain(
         [
             reading_of({"a.jsonl": "1111111111111111"}),
@@ -358,7 +359,21 @@ def test_a_rename_that_also_edits_its_bytes_is_not_paired():
     assert names["renamed_ambiguous_total"] == 0
     assert row(chain, "a.jsonl")["state"] == "left"
     assert row(chain, "old-a.jsonl")["state"] == "entered"
-    assert "rewrites bytes inside that first 4 KiB" in names["limit"]
+    assert names["unpaired_pairs"] == [
+        {
+            "from": "a.jsonl",
+            "to": "old-a.jsonl",
+            "step": 2,
+            "reason": "no_prefix",
+            "short_side": None,
+            "size_from": 10,
+            "size": 10,
+        }
+    ]
+    assert "never tested" in screen(chain)
+    # The two cases are named separately now, not as one clause.
+    assert "rewrite inside the first 4 KiB" in names["limit"]
+    assert "under the 4 KiB prefix" in names["limit"]
 
 
 def test_the_rename_line_is_not_wider_than_the_screen():
