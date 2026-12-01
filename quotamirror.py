@@ -3196,14 +3196,20 @@ def _scope_fields(receipt):
     return sorted(set(names))
 
 
-def _observation(files, usage_records):
+def _observation(files, usage_records, unread=0):
     """Was anything read at all? A zero has to say which kind of zero it is.
 
     `store_empty` -- no transcript file was even there to read.
     `no_usage_records` -- files were read and none carried a usage block.
     `usage_observed` -- at least one usage record was read.
+
+    `unread` is the count of enumerated files whose open() raised. They are
+    inside `files` (the walk found them) but outside `files_read`: a file this
+    run could not open contributes nothing to any total, so calling it read is
+    the same defect as printing a bare zero.
     """
     count = len(files)
+    unread = int(unread or 0)
     if count == 0:
         verdict = "store_empty"
     elif not usage_records:
@@ -3213,14 +3219,23 @@ def _observation(files, usage_records):
     return {
         "verdict": verdict,
         "files": count,
+        "files_read": count - unread,
+        "unread": unread,
         "usage_records": usage_records,
     }
 
 
 def _observation_text(observation):
     """One line saying how much was read. Shared so every output face uses it."""
+    unread = observation.get("unread") or 0
+    if unread:
+        # "1 of 2 file(s) read" and not "1 file(s) read of 2": the reader's first
+        # question is how much of the corpus this total covers.
+        read_text = f"{observation['files'] - unread} of {observation['files']} file(s) read"
+    else:
+        read_text = f"{observation['files']} file(s) read"
     return (
-        f"{observation['verdict']} -- {observation['files']} file(s) read, "
+        f"{observation['verdict']} -- {read_text}, "
         f"{observation['usage_records']:,} usage record(s) read"
     )
 
@@ -3350,7 +3365,7 @@ def _claude_window_pair(claude_days, cache_window, claude_transcripts):
         detail = {
             "store_empty": "no transcript file was read under --claude-transcripts",
             "no_usage_records": (
-                f"{observation['files']} transcript file(s) were read under --claude-transcripts and "
+                f"{observation['files_read']} transcript file(s) were read under --claude-transcripts and "
                 "none carried a usage record"
             ),
         }[observation["verdict"]]
@@ -4573,7 +4588,8 @@ def transcript_window(root, max_files=None):
     return {
         "root": scan["root"],
         "files": len(scan["files"]),
-        "files_skipped": scan["files_skipped"] + scan["skipped_lines"],
+        "files_skipped": scan["files_skipped"],
+        "skipped_lines": scan["skipped_lines"],
         "records": scan["records"],
         "messages": scan["messages"],
         "naive_tokens": scan["naive_tokens"],
@@ -4584,7 +4600,9 @@ def transcript_window(root, max_files=None):
         "window": _window(set(day_totals), "record_timestamp"),
         "day_totals": day_totals,
         "days": scan["days"],
-        "observation": _observation(scan["files"], scan["records"]),
+        "observation": _observation(
+            scan["files"], scan["records"], unread=scan["files_skipped"]
+        ),
         "coverage": {
             "records_timed": scan["records_timed"],
             "records_without_timestamp": untimed,
@@ -8950,11 +8968,12 @@ def recent_window(root, days=RECENT_DAYS_DEFAULT, until=None, max_files=None):
     given_anchor = date.fromisoformat(until) if until is not None else None
 
     scan = scan_usage(root, max_files=max_files)
-    observation = _observation(scan["files"], scan["records"])
+    observation = _observation(scan["files"], scan["records"], unread=scan["files_skipped"])
     payload = {
         "root": scan["root"],
         "files": len(scan["files"]),
-        "files_skipped": scan["files_skipped"] + scan["skipped_lines"],
+        "files_skipped": scan["files_skipped"],
+        "skipped_lines": scan["skipped_lines"],
         "records": scan["records"],
         "messages": scan["messages"],
         "observation": observation,
@@ -9375,7 +9394,6 @@ def nested_audit(root, max_files=None, cache=None, min_tokens=None, tolerance=No
     files = scan["files"]
     raw_records = scan["records"]
     raw_tokens = scan["naive_tokens"]
-    skipped = scan["files_skipped"] + scan["skipped_lines"]
     timed = scan["records_timed"]
     untimed = scan["records_without_timestamp"]
     order = scan["order"]
@@ -9416,7 +9434,7 @@ def nested_audit(root, max_files=None, cache=None, min_tokens=None, tolerance=No
             transcript_days = days
 
     deduped_tokens = totals["all"]["total_tokens"]
-    observation = _observation(files, raw_records)
+    observation = _observation(files, raw_records, unread=scan["files_skipped"])
     sidechain_messages = totals["sidechain"]["messages"]
     share_denominator = sum(totals["all"]["tokens"][b] for b in NON_CACHE_BUCKETS)
     share_numerator = sum(totals["sidechain"]["tokens"][b] for b in NON_CACHE_BUCKETS)
@@ -9544,7 +9562,8 @@ def nested_audit(root, max_files=None, cache=None, min_tokens=None, tolerance=No
         },
         "verdict": verdict,
         "notes": notes,
-        "skipped_lines": skipped,
+        "files_skipped": scan["files_skipped"],
+        "skipped_lines": scan["skipped_lines"],
         "rule": (
             "a total must declare includes_descendants (root / sidechain / root+sidechain), "
             "accounting (delta / cumulative) and a window with its basis (record_timestamp / "
@@ -9641,6 +9660,10 @@ def render_nested(payload):
         f"  cache_read    : {payload['cache_read']['tokens']:,} tokens = "
         f"{payload['cache_read']['share_of_total_pct']}% of the deduped total, outside the share basis"
     )
+    if payload.get("files_skipped"):
+        lines.append(
+            f"  {payload['files_skipped']} file(s) could not be read (counted, not fatal)"
+        )
     if payload["skipped_lines"]:
         lines.append(f"  {payload['skipped_lines']} unparseable line(s) counted, not fatal")
     windows = payload["windows"]

@@ -881,6 +881,17 @@ Every run also prints an `observation` line, because a zero over a directory tha
 
 `store_empty` (nothing was there to read), `no_usage_records` (files were read and none carried a usage block) and `usage_observed` are three different facts, and only the last one supports a statement about usage.
 
+A file whose `open()` raised is a fourth fact and is never folded into the other three. It is counted as `unread` (`files_skipped` in the JSON), reported on its own line, and subtracted from `files_read`, so the observation says `1 of 2 file(s) read` instead of calling both read:
+
+```text
+  transcripts   : 2 file(s), 1 usage record(s) -> 1 after dedupe by message id
+  observation   : usage_observed -- 1 of 2 file(s) read, 1 usage record(s) read
+  1 file(s) could not be read (counted, not fatal)
+  1 unparseable line(s) counted, not fatal
+```
+
+An unreadable file and an unparseable line were once published as one number, under a field called `skipped_lines` in `nested` and `files_skipped` in `recent` - the same quantity under two contradicting units, and neither of them the truth. Both commands now keep `files_skipped` (files the walk found but could not open) and `skipped_lines` (records inside files that were read) apart, and a screen that has only the first prints no sentence about lines at all.
+
 ## Reading the help
 
 Every option says what it reads or writes and which default it uses. `--path` names the default for the command you are running, because the default is not the same everywhere: the receipt commands open `~/.claude/stats-cache.json`, while `loop` and `nested` open the transcripts under `~/.claude/projects`.
