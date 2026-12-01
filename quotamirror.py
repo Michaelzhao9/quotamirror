@@ -5121,6 +5121,7 @@ def cell_axis(billed_by_model, record_cells, deduped_cells, floor, tol):
         }
         for row in short[:3]
     ]
+    block["no_model_proximity"] = _no_model_proximity(rows, record_cells, floor, tol)
     deciding = [row for row in rows if row["receipt_tokens"] >= floor]
     if not deciding:
         block["verdict"] = "no_cell_above_floor"
@@ -5157,6 +5158,163 @@ def cell_axis(billed_by_model, record_cells, deduped_cells, floor, tol):
         block["reason"] = (
             "some cells match the record sum to the token and some do not, so the bill is "
             "partly a write sum and partly a shortfall this corpus cannot fill"
+        )
+    return block
+
+
+NO_MODEL_VERDICTS = (
+    "family_candidate",
+    "family_ambiguous",
+    "quantity_only",
+    "no_candidate",
+    "all_below_floor",
+)
+
+
+def _no_model_proximity(rows, record_cells, floor, tol):
+    """Test, for every cell no record names, whether its own day holds the quantity.
+
+    The `no_model` bucket reads like an accusation and answers nothing. The
+    records reach that day and not one of them names this model, which happens
+    for two very different reasons: the spend was written under another name
+    that day (a rename, a relabelled model), or it was never written to this
+    corpus and no name on that day holds anything like its size.
+
+    The only evidence this corpus can offer between them is the one the name
+    axis already uses, applied to one day instead of the whole window: another
+    model on the SAME day holding a quantity inside the same tolerance band. A
+    quantity alone is a coincidence - any pair of numbers can be close - so the
+    block also says how many of those hits carry a name in the same family, and
+    `family_candidate` is claimed only when exactly one same-family name holds
+    the quantity on a cell at or above the floor.
+
+    Cells below the floor are counted and never speak: a 674,000-token cell can
+    match by accident, exactly as the bucket partition already refuses to let
+    one vote on the bill.
+    """
+    block = {
+        "available": False,
+        "verdict": "not_measured",
+        "reason": None,
+        "tolerance": tol,
+        "floor": floor,
+        "cells": 0,
+        "tokens": 0,
+        "voting_cells": 0,
+        "voting_tokens": 0,
+        "below_floor_cells": 0,
+        "below_floor_tokens": 0,
+        "with_candidate": 0,
+        "with_family": 0,
+        "single_family": 0,
+        "closest": None,
+        "rows": [],
+    }
+    targets = [row for row in rows if row["bucket"] == "no_model"]
+    if not targets:
+        block["reason"] = (
+            "no cell of this receipt sits in the no_model bucket, so no cell needs a "
+            "same-day test"
+        )
+        return block
+    block["available"] = True
+    block["cells"] = len(targets)
+    block["tokens"] = sum(row["receipt_tokens"] for row in targets)
+    closer = []
+    plotted = []
+    for row in targets:
+        day, name = row["day"], row["model"]
+        billed = row["receipt_tokens"]
+        others = {
+            other: int(value or 0)
+            for other, value in ((record_cells or {}).get(day) or {}).items()
+            if int(value or 0) > 0 and other != name
+        }
+        scored = []
+        for other, written in others.items():
+            scored.append((abs(billed / written - 1), other, written))
+        scored.sort()
+        inside = [
+            (gap, other, written)
+            for gap, other, written in scored
+            if gap <= tol
+        ]
+        candidates = [other for _, other, _ in inside]
+        family = [other for other in candidates if _same_family(name, other)]
+        voting = billed >= floor
+        if voting:
+            block["voting_cells"] += 1
+            block["voting_tokens"] += billed
+            if candidates:
+                block["with_candidate"] += 1
+            if family:
+                block["with_family"] += 1
+            if len(family) == 1:
+                block["single_family"] += 1
+        else:
+            block["below_floor_cells"] += 1
+            block["below_floor_tokens"] += billed
+        nearest = None
+        nearest_ratio = None
+        if scored:
+            gap, other, written = scored[0]
+            nearest = other
+            nearest_ratio = round(billed / written, 4)
+            if voting:
+                closer.append((gap, day, name, other, nearest_ratio))
+        plotted.append(
+            {
+                "day": str(day),
+                "model": name,
+                "receipt_tokens": billed,
+                "voting": voting,
+                "candidates": candidates,
+                "family_candidates": family,
+                "nearest": nearest,
+                "nearest_ratio": nearest_ratio,
+            }
+        )
+    plotted.sort(key=lambda row: -row["receipt_tokens"])
+    block["rows"] = plotted[:3]
+    if closer:
+        closer.sort()
+        gap, day, name, other, ratio = closer[0]
+        block["closest"] = {
+            "day": str(day),
+            "model": name,
+            "other": other,
+            "ratio": ratio,
+        }
+    if not block["voting_cells"]:
+        block["verdict"] = "all_below_floor"
+        block["reason"] = (
+            f"all {block['cells']} no-model cell(s) are below {floor:,} token(s), so none of "
+            "them is large enough to carry a same-day claim"
+        )
+        return block
+    if not block["with_candidate"]:
+        block["verdict"] = "no_candidate"
+        block["reason"] = (
+            "no model named on those days holds a quantity inside the tolerance band, so the "
+            "missing records are not the same spend under another name on the same day"
+        )
+    elif not block["with_family"]:
+        block["verdict"] = "quantity_only"
+        block["reason"] = (
+            "a quantity inside the band exists on those days, but no name in the same family "
+            "holds it - a coincidence of size, not a rename"
+        )
+    elif block["single_family"] == block["with_family"]:
+        block["verdict"] = "family_candidate"
+        block["reason"] = (
+            "exactly one same-family name holds the quantity on each of those days - a "
+            "hypothesis the two tables cannot confirm, since neither states which spend it is"
+        )
+    else:
+        block["verdict"] = "family_ambiguous"
+        block["reason"] = (
+            "more than one same-family name sits inside the band on the same day, so no "
+            "single pairing is named"
         )
     return block
 
@@ -8128,6 +8286,65 @@ def _name_row(row, tol):
     )
 
 
+def _no_model_line(block):
+    """One row for the cells no record names, and the same-day test that was run.
+
+    The bucket line above counts those cells and says nothing about why they
+    hold nothing, which is the difference between "the spend is under another
+    name" and "the spend was never written here". Every verdict prints the
+    denominator it was taken over, so a zero rate cannot be read as a share.
+    """
+    head = "    no model     "
+    cells = block["cells"]
+    voting = block["voting_cells"]
+    below = block["below_floor_cells"]
+    tail = ""
+    if below:
+        tail = f" ({below} of {cells} below the floor, counted and not voting)"
+    band = f"{block['tolerance'] * 100:.1f}%"
+    if block["verdict"] == "all_below_floor":
+        return (
+            head
+            + f"all {cells} cell(s) sit below the floor, so the same-day test speaks on "
+            "none of them" + tail
+        )
+    if block["verdict"] == "no_candidate":
+        row = (block.get("closest") or {})
+        nearest = "no other model on that day"
+        if row.get("other"):
+            nearest = (
+                f"{row['other']} at {_factor(row['ratio'])} on {row['day']}"
+            )
+        return (
+            head
+            + f"0 of {voting} voting cell(s) have another model on the same day inside the "
+            f"{band} band; the closest any name came that day is {nearest}"
+            " -- on those days this spend has no near quantity under any name"
+            + tail
+        )
+    if block["verdict"] == "quantity_only":
+        return (
+            head
+            + f"{block['with_candidate']} of {voting} voting cell(s) hold a quantity inside "
+            f"the {band} band under another name, and 0 hold one under a same-family name"
+            " -- another family's size, not a rename"
+            + tail
+        )
+    if block["verdict"] == "family_ambiguous":
+        return (
+            head
+            + f"{block['with_family']} of {voting} voting cell(s) have a same-family name in "
+            f"the {band} band, and {block['with_family'] - block['single_family']} hold more "
+            "than one, so no pairing is named" + tail
+        )
+    return (
+        head
+        + f"{block['single_family']} of {voting} voting cell(s) have exactly one same-family "
+        "name holding its quantity on the same day -- a hypothesis for the two tables, not a "
+        "pairing" + tail
+    )
+
+
 def render_quiet(payload):
     lines = ["SILENT DAYS (which days are quiet, and which only look quiet)", ""]
     lines.append(f"  receipt     {_range(*payload['receipt_span']) if payload['receipt_span'] else 'none'}")
@@ -8337,6 +8554,11 @@ def render_quiet(payload):
                     "written"
                 )
             lines.append(f"    cells verdict {cells['verdict']} -- {cells['reason']}")
+            prox = cells.get("no_model_proximity") or {}
+            if prox.get("available"):
+                # The bucket above says "no model" and stops there; the two
+                # reasons behind it are answered here or not at all.
+                lines.append(_no_model_line(prox))
         names = block.get("names") or {}
         if names.get("available"):
             one = names.get("one_sided") or []

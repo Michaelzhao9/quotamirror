@@ -279,9 +279,10 @@ number the receipt in hand carries, so the row says whose number it is:
     evidence     14 of 24 day(s) match the record sum exactly, and on those the ratio is 1.00x | the 10 short day(s) carry the gap; the amount they are short by is the missing amount the witness line counts
     per day      against the deduped figure: 0 of 24 day(s) agree with their own pair (tolerance 2%) | 24 receipt-heavy, 0 transcript-heavy | widest 4.20x (2026-09-03), narrowest 2.10x (2026-08-21) -- no_agreement
     by model     against the deduped figure: 0 of 3 model(s) agree | 3 receipt-heavy, 0 transcript-heavy | ratio 3.00x..8.00x | largest gap claude-alpha (71% of the excess) -- every_model_receipt_heavy
-    by cell      4 of 9 cell(s) match the record sum: 12.5% of the bill (510,000 of 4,080,000) | 3 short (2,780,000, 68.1%), 2 no day (790,000, 19.4%) | 0 match the deduped figure | 1 cell(s) below the floor do not vote
+    by cell      4 of 10 cell(s) match the record sum: 12.5% of the bill (510,000 of 4,080,000) | 3 short (2,700,000, 66.2%), 1 no model (80,000, 2.0%), 2 no day (790,000, 19.4%) | 0 match the deduped figure | 1 cell(s) below the floor do not vote
     largest short 2026-09-03 claude-alpha 1,900,000 billed vs 620,000 written
     cells verdict partial_record_sum -- some cells match the record sum to the token and some do not, so the bill is partly a write sum and partly a shortfall this corpus cannot fill
+    no model     0 of 1 voting cell(s) have another model on the same day inside the 2.0% band; the closest any name came that day is claude-beta at 1.90x on 2026-09-05 -- on those days this spend has no near quantity under any name
     by name      1 of 4 name(s) sit on one table only: 1,500,000 token(s) on the records side, 0 on the receipt
       records only claude-alpha-2 1,500,000 vs claude-alpha-1 1,510,000 on the receipt (0.993x, inside the 2.0% band)
     names verdict name_pairs_found -- 1 name(s) sit on one table only, and 1 of them carry a quantity that exactly one same-family name on the other table holds to within the tolerance -- evidence of one spend under two names, not proof, which is why both figures are printed
@@ -418,6 +419,23 @@ cell holding the most billed tokens with a record far behind it, and `record_sum
 shape survived. What this cannot say is *why* a cell the corpus reaches holds a small number:
 pruned transcripts, a rotated log, another machine or a model the two stores name differently all
 leave the same picture, and the row states the shortfall rather than choosing a cause.
+
+**The `no model` bucket gets the one test that can tell a rename from a hole.** A cell in that
+bucket reads like an accusation and answers nothing: the records reach that day, and not one of
+them names this model — which happens both when the spend was written under another name that day
+and when it was never written to this corpus at all. The `no model` row runs the evidence the
+`by name` block already uses, one day at a time: does another model on the *same* day hold a
+quantity inside the same tolerance band? A quantity alone is a coincidence, so the row also counts
+how many of those hits carry a name in the same family, and `family_candidate` — "exactly one
+same-family name holds this quantity on that day" — is claimed only for a cell at or above the
+floor and only when exactly one name fits. `family_ambiguous` names no pairing when two
+generations sit inside the band, `quantity_only` says a size matched under a different family, and
+`no_candidate` prints the closest any name came that day, with its factor. That figure is what
+makes a zero checkable: on the corpus this was built against, 0 of 7 voting `no model` cells had a
+same-day name inside 2%, and the closest any name came was 0.508x, so those tokens are not a rename
+on that evidence. What it still cannot say is why the records are missing, and it looks only at the
+same calendar day: a spend the client recorded under a neighbouring date, or a rename that also
+moved its volume across days, reads as `no_candidate` here exactly like a pruned record would.
 
 **The ratio divides by the records that survive, so it says which days still have evidence.**
 A factor computed against a corpus that lost records is not a meter factor. The `witness` line
