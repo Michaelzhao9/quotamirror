@@ -9700,7 +9700,7 @@ def render_nested(payload):
     for note in payload["notes"]:
         lines.append(f"  {note}")
     lines.append(f"  verdict: {payload['verdict']}")
-    return "\n".join(lines) + "\n"
+    return "\n".join(_fit(lines)) + "\n"
 
 
 CAPTURE_TS = re.compile(r'"timestamp"\s*:\s*"(\d{4}-\d{2}-\d{2})')
@@ -10133,6 +10133,46 @@ def _wrap(prefix, text, width=80):
             current = candidate
     lines.append(current)
     return lines
+
+
+def _fit(lines, width=80):
+    """Reflow any line wider than `width`, hanging under its own label.
+
+    A receipt is read in a terminal, so a 230-column row is a row nobody reads:
+    the number carrying the claim is the one scrolled off. This is a reflow, not
+    an edit -- the same words in the same order, regrouped, so the facts do not
+    change with the wrap point. A labelled row (`  share: ...`) keeps its value
+    column as the hanging indent; an unlabelled paragraph keeps its own indent.
+    """
+    out = []
+    for line in lines:
+        if len(line) <= width:
+            out.append(line)
+            continue
+        labelled = re.match(r"^(\s*)([^\s][^:]{0,38}:\s+)(\S.*)$", line)
+        if labelled and len(labelled.group(1)) + len(labelled.group(2)) <= width - 24:
+            # `_wrap` puts its own separator between prefix and first word, so a
+            # prefix holding the label's trailing space prints a double space
+            # after the colon. Build the value column exactly: label, one space,
+            # and every continuation indented to the column the value starts in.
+            label = labelled.group(1) + labelled.group(2).rstrip()
+            indent = " " * (len(label) + 1)
+            words = labelled.group(3).split()
+            current = f"{label} {words[0]}"
+            rows = []
+            for word in words[1:]:
+                candidate = f"{current} {word}"
+                if len(candidate) > width:
+                    rows.append(current)
+                    current = indent + word
+                else:
+                    current = candidate
+            rows.append(current)
+            out.extend(rows)
+        else:
+            indent = " " * (len(line) - len(line.lstrip()))
+            out.extend(_wrap(indent, line.strip(), width))
+    return out
 
 
 def render_capture(payload):

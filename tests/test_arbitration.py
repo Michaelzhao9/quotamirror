@@ -142,9 +142,12 @@ def test_the_arbitration_line_does_not_call_below_floor_days_unshared(tmp_path):
 
     assert arbitration["verdict"] == "no_overlap"
     assert arbitration["coverage"] == "all_below_floor"
-    line_text = next(item for item in text.splitlines() if "which total is the bill" in item)
-    assert "0 comparable day(s)" in line_text
-    assert "2 shared day(s) exist" in line_text
+    # The receipt reflows to 80 columns, so "one sentence" is no longer one
+    # physical line: read the collapsed screen and keep the adjacency that
+    # proves both facts are in the same sentence.
+    collapsed = " ".join(text.split())
+    assert "0 comparable day(s) of at least 1,000,000 tokens" in collapsed
+    assert "(within 2% counts as a match) -- 2 shared day(s) exist" in collapsed
 
 
 def cli_compare(tmp_path, transcripts, cache_day_totals, extra):
