@@ -627,11 +627,27 @@ def _attribution(cache, by_model):
             reconciled += 1
             continue
         presence = "day_rows" if rows_naming.get(model) else "no_day_row"
+        # A coverage ratio needs a measured denominator. Membership is the
+        # question, not the value: a model with a per-model row holding 0 and a
+        # model with no per-model row at all are two different claims, and
+        # neither one licenses `daily of 0`.
+        model_rows = 1 if model in by_model else 0
+        # `direction` says where the tokens are; `model_rows` says whether a row
+        # exists at all. A model whose per-model row holds 0 still has its
+        # tokens only in the day view.
+        if not seen_by_day:
+            direction = "model_only"
+        elif not seen_by_model:
+            direction = "day_only"
+        else:
+            direction = "both"
         gaps.append(
             {
                 "model": model,
                 "daily": seen_by_day,
                 "model_total": seen_by_model,
+                "model_rows": model_rows,
+                "direction": direction,
                 "gap": seen_by_model - seen_by_day,
                 "day_rows": rows_naming.get(model, 0),
                 # `no_day_row` is the absence of a row, which is not the same
@@ -775,6 +791,16 @@ def render_text(payload, source="(unknown)"):
             lines.append(
                 f"    {gap['model']:<26} no day row  "
                 f"model {_fmt(gap['model_total']):>14}  gap {_fmt(gap['gap']):>14}"
+            )
+        elif not gap.get("model_rows", 1):
+            lines.append(
+                f"    {gap['model']}: {_fmt(gap['daily'])} in the day view, "
+                "no per-model row - no denominator"
+            )
+        elif not gap.get("model_total"):
+            lines.append(
+                f"    {gap['model']}: {_fmt(gap['daily'])} in the day view, "
+                "per-model row holds 0 - not a denominator"
             )
         else:
             coverage = gap.get("coverage")
