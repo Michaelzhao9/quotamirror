@@ -9643,8 +9643,15 @@ def _window_text(window):
 def render_nested(payload):
     lines = []
     lines.append("NESTED SPEND  (a total states what it includes and how it was counted)")
+    skipped = payload.get("files_skipped") or 0
+    if skipped:
+        # the record sum beside this count only came from the files that opened,
+        # so the count has to name its basis the way the observation line does
+        corpus_text = f"{payload['files'] - skipped} of {payload['files']} file(s) read"
+    else:
+        corpus_text = f"{payload['files']} file(s)"
     lines.append(
-        f"  transcripts   : {payload['files']} file(s), {payload['records_raw']:,} usage record(s) "
+        f"  transcripts   : {corpus_text}, {payload['records_raw']:,} usage record(s) "
         f"-> {payload['records_deduped']:,} after dedupe by message id"
     )
     observation = payload["observation"]

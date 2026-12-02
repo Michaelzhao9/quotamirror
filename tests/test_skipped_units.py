@@ -179,3 +179,32 @@ def test_compare_reason_counts_only_the_files_that_opened(tmp_path):
     assert pair["observation"]["verdict"] == "no_usage_records"
     assert "1 transcript file(s) were read" in pair["reason"], pair["reason"]
     assert "2 transcript file(s)" not in pair["reason"]
+
+
+def test_nested_transcripts_line_names_which_files_the_record_count_came_from(
+    corpus_one_line_and_one_locked_file,
+):
+    """`2 file(s), 1 usage record(s)` read as "two files put in that record".
+
+    It was the count the walk enumerated, not the count that opened; the record
+    sum beside it only ever came from the files that opened. The line now says
+    which, as `_observation_text` already does one line further down.
+    """
+    payload = quotamirror.nested_audit(corpus_one_line_and_one_locked_file)
+    words = " ".join(quotamirror.render_nested(payload).split())
+
+    assert "transcripts : 1 of 2 file(s) read, 1 usage record(s)" in words
+    assert "transcripts : 2 file(s)," not in words
+
+
+def test_a_clean_corpus_keeps_the_plain_transcripts_count(tmp_path):
+    """The `of` clause is a correction, not a permanent prefix."""
+    root = tmp_path / "projects"
+    root.mkdir()
+    write_transcript(root / "ok.jsonl", [usage_line("m1", "2026-11-20")])
+
+    payload = quotamirror.nested_audit(root)
+    words = " ".join(quotamirror.render_nested(payload).split())
+
+    assert payload["files_skipped"] == 0
+    assert "transcripts : 1 file(s), 1 usage record(s)" in words
