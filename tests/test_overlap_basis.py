@@ -116,7 +116,7 @@ def test_the_cache_block_names_its_own_table_inside_the_sentence(tmp_path):
         codex_root, cache, claude_transcripts=transcripts
     )
     text = quotamirror.render_compare(payload)
-    assert "claude cache table 2026-01-01..2026-01-02" in text
+    assert "claude cache table 2026-01-01..2026-01-02" in " ".join(text.split())
 
 
 def test_the_transcript_block_names_its_table_too(tmp_path):
@@ -146,7 +146,10 @@ def test_the_transcript_block_names_its_table_too(tmp_path):
         rollout.parent, cache, claude_transcripts=transcripts
     )
     text = quotamirror.render_compare(payload)
-    assert "claude transcript 2026-01-10..2026-01-10" in text
+    # read the collapsed screen: the row is reflowed to 80 columns, so the
+    # sentence can sit across two physical lines -- the words must still be
+    # contiguous, which is stricter than matching either half.
+    assert "claude transcript 2026-01-10..2026-01-10" in " ".join(text.split())
 
 
 def test_a_zero_one_sided_count_says_which_side_it_measured(tmp_path):

@@ -353,7 +353,7 @@ def render_units(payload):
             f"  {row['field']:<24} max {row['max']} - suspect_fraction: "
             "if the reader multiplies by 100 this is a 100x overstatement"
         )
-    return "\n".join(lines) + "\n"
+    return _receipt(lines)
 
 
 CUMULATIVE_RATIO_FLOOR = 1.25
@@ -576,7 +576,7 @@ def render_cumulative(payload):
             )
         else:
             lines.append("    reconciled: the fine-grained sum and the coarse total agree exactly.")
-    return "\n".join(lines) + "\n"
+    return _receipt(lines)
 
 
 def _attribution(cache, by_model):
@@ -805,7 +805,7 @@ def render_text(payload, source="(unknown)"):
             lines.append("  every activity day has a token record")
     else:
         lines.append("  none recorded in this receipt - there is no day to reconcile")
-    return "\n".join(lines) + "\n"
+    return _receipt(lines)
 
 
 def _sample(items, limit):
@@ -1031,7 +1031,7 @@ def render_loop(payload):
     if payload["calls"] == 0:
         lines.append(f"  no transcript tool calls found under {payload['root']}")
         lines.append("  nothing measured: an absent rate is not a zero rate")
-        return "\n".join(lines) + "\n"
+        return _receipt(lines)
 
     lines.append(
         f"  {_fmt(payload['calls'])} tool calls over {payload['sessions']} sessions "
@@ -1067,7 +1067,7 @@ def render_loop(payload):
     )
     lines.append("")
     lines.append(f"  {_fmt(payload['sidechain_calls'])} of those calls are subagent (sidechain) calls")
-    return "\n".join(lines) + "\n"
+    return _receipt(lines)
 
 
 _DATE_KEY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -2382,7 +2382,7 @@ def render_drift(payload):
     lines.append(
         "stale copy of the older bytes looks exactly like a return that happened just now."
     )
-    return "\n".join(lines) + "\n"
+    return _receipt(lines)
 
 
 # A receipt does not only describe the present. Read the same key twice and the
@@ -2728,6 +2728,51 @@ def _date_reading(value):
     return value if value else "not recorded in this receipt"
 
 
+
+def _revision_table(rows, width=80):
+    """Columns sized from the rows, not from a guessed 44 + 3 x 14 (91 columns).
+
+    The old table was 91 columns wide before any annotation, so on a real cache
+    71 of 84 rows ran off the terminal -- and a table row cannot be word-wrapped
+    to fix that, because wrapping collapses the column gaps and leaves prose
+    where a table was. So the key column shrinks to what the terminal has room
+    for, and a row whose key still does not fit is printed stacked under its key
+    with every number labelled. Nothing is truncated; the numbers never move
+    between readings.
+    """
+    if not rows:
+        return []
+    earlier_w = max([len("earlier")] + [len(f"{row['earlier']:,}") for row in rows])
+    now_w = max([len("now")] + [len(f"{row['now']:,}") for row in rows])
+    delta_w = max([len("delta")] + [len(_signed(row["delta"])) for row in rows])
+    key_room = width - 2 - (earlier_w + now_w + delta_w + 3)
+    key_w = max([len("key")] + [len(row["key"]) for row in rows])
+    if key_w > key_room:
+        key_w = max(key_room, len("key"))
+    out = [
+        (
+            f"  {'key'.ljust(key_w)} {'earlier':>{earlier_w}} {'now':>{now_w}} "
+            f"{'delta':>{delta_w}}"
+        )
+    ]
+    for row in rows:
+        mark = "" if row["verdict"] == "unchanged" else f"  {row['verdict']}"
+        if row["closed"] and row["delta"] != 0:
+            mark += " (closed day)"
+        if len(row["key"]) > key_w:
+            out.append(f"  {row['key']}")
+            out.append(
+                f"      earlier {row['earlier']:,}   now {row['now']:,}   "
+                f"delta {_signed(row['delta'])}{mark}"
+            )
+        else:
+            out.append(
+                f"  {row['key'].ljust(key_w)} {row['earlier']:>{earlier_w},} "
+                f"{row['now']:>{now_w},} {_signed(row['delta']):>{delta_w}}{mark}"
+            )
+    return out
+
+
 def render_revise(payload, recorded=True):
     lines = ["RECEIPT REVISIONS (the same keys, read twice)"]
     lines.append(f"  source:   {payload['source']}")
@@ -2757,7 +2802,7 @@ def render_revise(payload, recorded=True):
             lines.append(
                 "  --no-record: nothing was written, so the next run will also be a first reading."
             )
-        return "\n".join(lines) + "\n"
+        return _receipt(lines)
 
     lines.append(
         f"  earlier:  {payload['baseline_at']}  version {payload['baseline_version_key']}, "
@@ -2768,15 +2813,7 @@ def render_revise(payload, recorded=True):
         f"lastComputedDate: {_date_reading(payload['last_computed'])}"
     )
     lines.append("")
-    lines.append(f"  {'key'.ljust(44)} {'earlier':>14} {'now':>14} {'delta':>14}")
-    for row in payload["rows"]:
-        mark = "" if row["verdict"] == "unchanged" else f"  {row['verdict']}"
-        if row["closed"] and row["delta"] != 0:
-            mark += " (closed day)"
-        lines.append(
-            f"  {row['key'].ljust(44)} {row['earlier']:>14,} {row['now']:>14,} "
-            f"{_signed(row['delta']):>14}{mark}"
-        )
+    lines.extend(_revision_table(payload["rows"]))
     lines.append("")
     if payload["compared"] == 0:
         lines.append(
@@ -2846,7 +2883,7 @@ def render_revise(payload, recorded=True):
         lines.append("  being added.")
     lines.append("  LIMIT: only downloaded receipts are read; a revision made before the")
     lines.append("  earlier reading, or after this one, is outside both snapshots.")
-    return "\n".join(lines) + "\n"
+    return _receipt(lines)
 
 
 
@@ -3905,7 +3942,7 @@ def render_compare(payload):
     lines.append("")
     lines.append("UNIT NOTE")
     lines.append(f"  {payload['unit_note']}")
-    return "\n".join(lines) + "\n"
+    return _receipt(lines)
 
 
 def _count_share(turns):
@@ -4082,7 +4119,7 @@ def render_poll_share(payload):
     lines.append(f"  {payload['rule']}")
     lines.append(f"  {payload['granularity_note']}")
     lines.append("  verdict: " + payload["verdict"])
-    return "\n".join(lines) + "\n"
+    return _receipt(lines)
 
 
 CLAUDE_TOKEN_BUCKETS = (
@@ -8626,7 +8663,7 @@ def render_quiet(payload):
     }:
         lines.append(f"  not measured -- {payload['reason']}")
         lines.append(f"VERDICT: {payload['verdict']}")
-        return "\n".join(_fold_lines(lines)) + "\n"
+        return _receipt(_fold_lines(lines))
 
     parts = [
         f"measured {payload['days_measured']}",
@@ -8935,7 +8972,7 @@ def render_quiet(payload):
     lines.append("")
     lines.append(f"VERDICT: {payload['verdict']}")
     lines.append(f"  {payload['reason']}")
-    return "\n".join(_fold_lines(lines)) + "\n"
+    return _receipt(_fold_lines(lines))
 
 
 RECENT_DAYS_DEFAULT = 7
@@ -9213,7 +9250,7 @@ def render_recent_window(payload, by_day=False):
             "  An empty store is an absence of observation, not an observation of zero usage:"
         )
         out.append("  nothing here says what was used in the last few days, and no total is printed.")
-        return "\n".join(out) + "\n"
+        return _receipt(out)
 
     window = payload["window"]
     anchor = payload["anchor"]
@@ -9290,7 +9327,7 @@ def render_recent_window(payload, by_day=False):
         "LIMIT: no price and no quota ceiling is assumed -- this is a token count inside a named window,"
     )
     out.append("not a fraction of a plan allowance.")
-    return "\n".join(out) + "\n"
+    return _receipt(out)
 
 
 DEFAULT_MIN_TOKENS = 1_000_000
@@ -9700,7 +9737,7 @@ def render_nested(payload):
     for note in payload["notes"]:
         lines.append(f"  {note}")
     lines.append(f"  verdict: {payload['verdict']}")
-    return "\n".join(_fit(lines)) + "\n"
+    return _receipt(lines)
 
 
 CAPTURE_TS = re.compile(r'"timestamp"\s*:\s*"(\d{4}-\d{2}-\d{2})')
@@ -10158,6 +10195,13 @@ def _fit(lines, width=80):
             label = labelled.group(1) + labelled.group(2).rstrip()
             indent = " " * (len(label) + 1)
             words = labelled.group(3).split()
+            if len(indent) + len(words[0]) > width:
+                # A path or an identifier is one word: splitting it would print
+                # something that is not the value. Give the label its own line so
+                # the only over-wide line is the token itself, never a sentence.
+                out.append(label)
+                out.extend(_wrap(indent, " ".join(words), width))
+                continue
             current = f"{label} {words[0]}"
             rows = []
             for word in words[1:]:
@@ -10175,11 +10219,24 @@ def _fit(lines, width=80):
     return out
 
 
+def _receipt(lines, width=80):
+    """Every receipt leaves print() through here.
+
+    `nested` got the 80-column contract first and every other command was left
+    unmeasured; on a real cache and a real corpus seven of ten printed rows up
+    to 218 columns wide, so the row carrying the verdict was the row that
+    scrolled off. A chokepoint is cheaper than remembering: a new command that
+    builds its lines gets the same contract for free, and no command can drift
+    back to assuming a 230-column terminal.
+    """
+    return "\n".join(_fit(lines, width)) + "\n"
+
+
 def render_capture(payload):
     lines = ["CAPTURE - was a day with no transcript captured or never written?", ""]
     if not payload.get("available"):
         lines.extend(_wrap("  not measured -- ", payload.get("reason") or ""))
-        return "\n".join(lines) + "\n"
+        return _receipt(lines)
     lines.extend(
         _wrap(
             "  prompts   ",
@@ -10239,7 +10296,7 @@ def render_capture(payload):
             "without work; what removed it is not answered here",
         )
     )
-    return "\n".join(lines) + "\n"
+    return _receipt(lines)
 
 
 def _capture_line(block):
@@ -10533,7 +10590,7 @@ def render_start(payload):
             "  scope   : this is the only path a bare invocation opens; every command "
             "takes --path FILE"
         )
-        return "\n".join(lines) + "\n"
+        return _receipt(lines)
     if not payload["models"]:
         lines.append(
             "  found   : readable, but this receipt carries no modelUsage entries - "
@@ -10556,7 +10613,7 @@ def render_start(payload):
     for name, blurb in START_COMMANDS:
         lines.append(f"  {name.ljust(width)}  {blurb}")
     lines.append(f"  {'--help'.ljust(width)}  every command, every flag")
-    return "\n".join(lines) + "\n"
+    return _receipt(lines)
 
 
 def main(argv=None):
