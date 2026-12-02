@@ -872,12 +872,19 @@ def _digest(tool, value):
     return hashlib.sha256(payload).hexdigest()[:12]
 
 
-def _transcript_files(root, max_files=None):
+def _transcript_files(root, max_files=None, census=None):
     root = Path(root)
     if root.is_file():
+        if census is not None:
+            census["available"] = 1
         return [root]
     files = [p for p in root.rglob("*.jsonl") if p.is_file()]
     files.sort(key=lambda p: (p.stat().st_mtime, str(p)))
+    # `--max-files` truncates before anything is read, so a count taken after the
+    # cut cannot say how much of the directory a total covers. The census records
+    # the width of the cut and can be filled by every caller that takes one.
+    if census is not None:
+        census["available"] = len(files)
     if max_files is not None:
         files = files[-max_files:]
     return files
@@ -891,7 +898,8 @@ def _blocks(record):
 
 def loop_audit(root, max_files=None):
     """Count repeated tool calls per session. Arguments are hashed, never kept."""
-    files = _transcript_files(root, max_files=max_files)
+    census = {}
+    files = _transcript_files(root, max_files=max_files, census=census)
     streams = {}
     ordered = {}
     seen = set()
@@ -1001,6 +1009,8 @@ def loop_audit(root, max_files=None):
     return {
         "root": str(root),
         "files": len(files),
+        "files_available": census.get("available", len(files)),
+        "files_capped": max_files,
         "sessions": len({stream[0] for stream in streams}),
         "calls": calls,
         "sidechain_calls": sidechain_calls,
@@ -1030,6 +1040,9 @@ def render_loop(payload):
     ]
     if payload["calls"] == 0:
         lines.append(f"  no transcript tool calls found under {payload['root']}")
+        cap = _cap_text(payload)
+        if cap:
+            lines.append(cap)
         lines.append("  nothing measured: an absent rate is not a zero rate")
         return _receipt(lines)
 
@@ -1037,6 +1050,9 @@ def render_loop(payload):
         f"  {_fmt(payload['calls'])} tool calls over {payload['sessions']} sessions "
         f"({payload['files']} files), {_fmt(payload['distinct_calls'])} distinct"
     )
+    cap = _cap_text(payload)
+    if cap:
+        lines.append(cap)
     rate = payload["repeat_rate"] * 100
     lines.append(f"  repeats: {_fmt(payload['repeat_calls'])} ({rate:.1f}% of calls)")
     if payload["verdict"] == "no_repeat_evidence":
@@ -4231,7 +4247,12 @@ def scan_usage(root, max_files=None, manifest=False):
     a subagent) are carried on the entry instead of being decided here.
     """
     root_path = Path(root)
-    files = _transcript_files(root_path, max_files=max_files) if root_path.exists() else []
+    census = {}
+    files = (
+        _transcript_files(root_path, max_files=max_files, census=census)
+        if root_path.exists()
+        else []
+    )
     files_skipped = 0
     files_read = 0
     bytes_read = 0
@@ -4394,6 +4415,8 @@ def scan_usage(root, max_files=None, manifest=False):
     result = {
         "root": str(root_path),
         "files": files,
+        "files_available": census.get("available", len(files)),
+        "files_capped": max_files,
         "files_skipped": files_skipped,
         "files_read": files_read,
         "bytes_read": bytes_read,
@@ -5783,6 +5806,9 @@ def _reading_axis(inventory, rows):
         "manifest": None,
         "manifest_total": 0,
         "manifest_truncated": False,
+        "files_kept": None,
+        "files_available": None,
+        "files_capped": None,
         "per_day": {},
         "reason": None,
     }
@@ -5808,6 +5834,16 @@ def _reading_axis(inventory, rows):
         manifest=inventory.get("file_facts") or None,
         manifest_total=int(inventory.get("manifest_total") or 0),
         manifest_truncated=bool(inventory.get("manifest_truncated")),
+        # The cap is a property of the inventory this reading came from; the
+        # reader of the verdict needs it beside the corpus, not only in the
+        # payload of the command that collected it.
+        files_kept=(
+            inventory.get("files_kept")
+            if inventory.get("files_kept") is not None
+            else int(inventory.get("files_read") or 0)
+        ),
+        files_available=inventory.get("files_available"),
+        files_capped=inventory.get("files_capped"),
     )
     day_files = inventory.get("day_files") or {}
     day_records = inventory.get("day_records") or {}
@@ -7989,6 +8025,9 @@ def _quiet_days(cache, scan, min_tokens=None, tolerance=None):
     if scan:
         reading = {
             "files_read": scan.get("files_read"),
+            "files_kept": len(scan.get("files") or []),
+            "files_available": scan.get("files_available"),
+            "files_capped": scan.get("files_capped"),
             "files_skipped": scan.get("files_skipped"),
             "skipped_lines": scan.get("skipped_lines"),
             "records": scan.get("records"),
@@ -8643,6 +8682,15 @@ def render_quiet(payload):
             f"    reading      {read_of}, {reading['records_parsed']:,} usage record(s), "
             f"{size_text} -- the corpus this verdict read"
         )
+        cap = _cap_text(
+            {
+                "files": reading.get("files_kept"),
+                "files_available": reading.get("files_available"),
+                "files_capped": reading.get("files_capped"),
+            }
+        )
+        if cap:
+            lines.append(cap)
         # Two digests, because one of them cannot carry the claim alone: an
         # equal (name, size, mtime) digest is not a statement about the bytes.
         lines.append(
@@ -9009,6 +9057,8 @@ def recent_window(root, days=RECENT_DAYS_DEFAULT, until=None, max_files=None):
     payload = {
         "root": scan["root"],
         "files": len(scan["files"]),
+        "files_available": scan.get("files_available", len(scan["files"])),
+        "files_capped": max_files,
         "files_skipped": scan["files_skipped"],
         "skipped_lines": scan["skipped_lines"],
         "records": scan["records"],
@@ -9238,6 +9288,9 @@ def render_recent_window(payload, by_day=False):
     records = payload["records"] if payload["records"] is not None else 0
     out.append(f"  transcripts   : {payload['files']} file(s), {records:,} usage record(s){dedupe}")
     out.append(_observation_line(payload["observation"]))
+    cap = _cap_text(payload)
+    if cap:
+        out.append(cap)
 
     if payload["window"] is None:
         out.append(
@@ -9570,6 +9623,8 @@ def nested_audit(root, max_files=None, cache=None, min_tokens=None, tolerance=No
 
     return {
         "files": len(files),
+        "files_available": scan.get("files_available", len(files)),
+        "files_capped": max_files,
         "records_raw": raw_records,
         "observation": observation,
         "coverage": coverage,
@@ -9634,6 +9689,28 @@ def _messages(count):
     return f"{count:,} message" if count == 1 else f"{count:,} messages"
 
 
+def _cap_text(payload, label="capped"):
+    """The one line a `--max-files` inventory owes the reader, or None.
+
+    `--max-files` truncates the inventory before anything is read, so every count
+    and total a command prints is over the newest N files only. A screen that
+    prints that count and stops is a total that omitted its scope - the defect
+    this tool exists to name - so the line states both numbers and which one was
+    read. Nothing is printed when the cap did not bite, so an uncapped run is
+    byte-identical to before.
+    """
+    kept = payload.get("files")
+    available = payload.get("files_available")
+    capped = payload.get("files_capped")
+    if not capped or available is None or available <= kept:
+        return None
+    left = available - kept
+    return (
+        f"  {label:<13} : {kept:,} of {available:,} file(s) -- newest {capped:,} read, "
+        f"other {left:,} never read"
+    )
+
+
 def _window_text(window):
     """A window on one line, basis included: a range without its provenance is half a fact."""
     span = f"{window['first']}..{window['last']}" if window["first"] else "undeclared"
@@ -9656,6 +9733,9 @@ def render_nested(payload):
     )
     observation = payload["observation"]
     lines.append(_observation_line(observation, NOT_READ))
+    cap = _cap_text(payload)
+    if cap:
+        lines.append(cap)
     lines.append("  totals")
     for scope in ("all", "root", "sidechain"):
         total = payload["totals"][scope]
