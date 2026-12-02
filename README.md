@@ -881,10 +881,10 @@ Every run also prints an `observation` line, because a zero over a directory tha
 
 `store_empty` (nothing was there to read), `no_usage_records` (files were read and none carried a usage block) and `usage_observed` are three different facts, and only the last one supports a statement about usage.
 
-A file whose `open()` raised is a fourth fact and is never folded into the other three. It is counted as `unread` (`files_skipped` in the JSON), reported on its own line, and subtracted from `files_read`, so the observation says `1 of 2 file(s) read` instead of calling both read:
+A file whose `open()` raised is a fourth fact and is never folded into the other three. It is counted as `unread` (`files_skipped` in the JSON), reported on its own line, and subtracted from `files_read`, so the observation says `1 of 2 file(s) read` instead of calling both read. The transcripts count on the line above says the same thing, because the record sum beside it only ever came from the file that opened:
 
 ```text
-  transcripts   : 2 file(s), 1 usage record(s) -> 1 after dedupe by message id
+  transcripts   : 1 of 2 file(s) read, 1 usage record(s) -> 1 after dedupe by message id
   observation   : usage_observed -- 1 of 2 file(s) read, 1 usage record(s) read
   1 file(s) could not be read (counted, not fatal)
   1 unparseable line(s) counted, not fatal
