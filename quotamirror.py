@@ -886,6 +886,11 @@ def _transcript_files(root, max_files=None, census=None):
     if census is not None:
         census["available"] = len(files)
     if max_files is not None:
+        # A cap of 0 is `files[-0:]` == every file, and a negative cap is a slice
+        # from the other end: both are a count the reader did not ask for, so they
+        # are refused instead of quietly measuring the corpus.
+        if max_files < 1:
+            raise ValueError(f"max_files must be at least 1, got {max_files}")
         files = files[-max_files:]
     return files
 
@@ -11012,6 +11017,14 @@ def main(argv=None):
         except ValueError as exc:
             print(f"quotamirror: {exc}", file=sys.stderr)
             return 2
+
+    max_files = getattr(args, "max_files", None)
+    if max_files is not None and max_files < 1:
+        print(
+            f"quotamirror: --max-files must be at least 1, got {max_files}",
+            file=sys.stderr,
+        )
+        return 2
 
     if args.command == "recent":
         root = Path(args.path)
