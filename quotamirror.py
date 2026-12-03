@@ -5994,6 +5994,104 @@ def _replay_axis(rows, deduped_by_day):
     return block
 
 
+def _file_repeat_axis(scan):
+    """Where the repeated bytes sit: one file, or more than one.
+
+    `_replay_axis` measures the repeat rate on witnessed days and refuses it
+    elsewhere, because a dedupe over incomplete records is a floor and not a
+    share. This axis answers a different question that needs no witnessed day:
+    the corpus dedupes by `message.id` across every file it read, so a message
+    written into two files is already booked once - and nothing on the screen
+    said how much of that dedupe was a second file's copy rather than a streamed
+    write landing twice in one file.
+
+    The numerator is the repeat tokens of ids whose records touch more than one
+    file; the denominator is every repeat token in the corpus read. It is a
+    partition of the repeats, never a share of the bill: the dedupe has already
+    been subtracted from every total the other lines print, so this number moves
+    no figure.
+    """
+    entries = (scan or {}).get("entries") or {}
+    block = {
+        "available": bool(entries),
+        "verdict": "not_measured",
+        "scope": "corpus_read",
+        "ids": len(entries),
+        "multi_file_ids": 0,
+        "repeat_tokens": 0,
+        "multi_file_repeat_tokens": 0,
+        "multi_file_share": None,
+        "reason": None,
+    }
+    if not entries:
+        block["reason"] = (
+            "no transcript scan was given, so there is no corpus in which a "
+            "message could be written twice"
+        )
+        return block
+    for entry in entries.values():
+        # The same difference `_replay_axis` uses: every write summed, minus the
+        # one-per-id merge. Dedupe keeps the larger bucket, so this cannot be
+        # negative; a negative would mean the merge added tokens and no share
+        # may be printed from it.
+        repeat = int(entry.get("naive_tokens") or 0) - sum(entry["tokens"].values())
+        block["repeat_tokens"] += repeat
+        if len(entry.get("file_ids") or ()) > 1:
+            block["multi_file_ids"] += 1
+            block["multi_file_repeat_tokens"] += repeat
+    if block["repeat_tokens"] > 0:
+        block["multi_file_share"] = round(
+            block["multi_file_repeat_tokens"] / block["repeat_tokens"], 4
+        )
+        block["verdict"] = (
+            "repeat_measured" if block["multi_file_repeat_tokens"] else "no_multi_file_repeat"
+        )
+    else:
+        # No repeat at all is a measured zero, not a share: a percentage here
+        # would divide by nothing, so the key stays absent.
+        block["multi_file_share"] = None
+        block["verdict"] = "no_repeat_observed"
+    return block
+
+
+def _file_repeat_lines(block):
+    """The cross-file partition of the repeats, in its own row.
+
+    It sits beside the two `repeat` rows and divides by the same kind of thing -
+    repeats over repeats - but over the whole corpus read rather than the days
+    that survived. That is why it is a separate line and not a third cell on
+    them: one denominator never stands for two questions.
+    """
+    block = block or {}
+    if not block.get("available"):
+        return []
+    head = "    repeat/files "
+    pad = " " * len(head)
+    verdict = block.get("verdict")
+    if verdict == "repeat_measured":
+        body = (
+            f"{_fmt(block['multi_file_repeat_tokens'])} of the "
+            f"{_fmt(block['repeat_tokens'])} repeated token(s) in the whole corpus read are "
+            f"a message written into more than one transcript file "
+            f"({block['multi_file_share']:.1%}); the dedupe counts each once, so no number "
+            "above moves"
+        )
+    elif verdict == "no_multi_file_repeat":
+        body = (
+            f"none of the {_fmt(block['repeat_tokens'])} repeated token(s) in the whole "
+            "corpus read is a message written into more than one transcript file; every "
+            "repeat is inside a single file"
+        )
+    else:
+        body = (
+            "no token is written twice in the corpus read, so no repeat can be a second "
+            "file's copy"
+        )
+    return textwrap.wrap(
+        body, width=80 - len(head), initial_indent=head, subsequent_indent=pad
+    )
+
+
 def _reading_axis(inventory, rows):
     """Which corpus did the verdict just read?
 
@@ -7941,6 +8039,10 @@ def _quiet_meter_check(
         billed_days, transcript_written, floor, tol, written_unknown
     )
     block["replay"] = _replay_axis(witness_rows, transcript_days)
+    # Where the repeated bytes sit, which needs no witnessed day: the dedupe
+    # runs across files, so a resume copy and a streamed rewrite look the same
+    # in every total above and only this partition tells them apart.
+    block["file_repeat"] = _file_repeat_axis(scan)
     block["record_presence"] = _record_presence_axis(
         witness_rows, billed_messages, records_by_day, tol
     )
@@ -9201,6 +9303,11 @@ def render_quiet(payload):
                 lines.append(presence_line)
             lines.extend(_capture_line(block.get("capture")))
             lines.extend(_settlement_lines(block.get("settlement")))
+        # Outside the witness branch on purpose: this partition of the repeats
+        # needs no witnessed day, and a corpus with no exact day is exactly
+        # where a reader has only this line to tell a resumed copy from a
+        # streamed rewrite.
+        lines.extend(_file_repeat_lines(block.get("file_repeat")))
 
     lines.append(f"  meter check: {block.get('verdict')} -- {block.get('reason')}")
     outside_row = (

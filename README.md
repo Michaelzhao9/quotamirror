@@ -516,6 +516,31 @@ tokens are still unattributed, and the line says so by naming the amount it is n
 `absent` days hold no records at all, are counted in the block (`absent_days`) and contribute
 nothing.
 
+**Where the repeats sit is a second question, and it needs no witnessed day.** The dedupe is keyed
+by `message.id` across every file the run read, so a message written into a resumed or compacted
+transcript is already booked once in every total above — and nothing on the screen said how much of
+that dedupe was a second file's copy rather than a streamed write landing twice inside one file. The
+`repeat/files` row answers that from the corpus itself, with the repeats as its denominator and no
+witnessed day required:
+
+```
+    repeat/files 300,000 of the 500,000 repeated token(s) in the whole corpus read are a message written into more than one transcript file (60.0%); the dedupe counts each once, so no number above moves
+```
+
+The row names its scope (`in the whole corpus read`) because the rows above it divide by the
+window's written tokens while this figure is over everything read; the two are not comparable and
+the line does not pretend they are. Its verdicts are `repeat_measured`, `no_multi_file_repeat` —
+every repeat sits inside one file, a measured zero with a real denominator — and
+`no_repeat_observed`, where nothing is written twice, so there is no denominator and no percentage
+is printed (0.0% would be a number dividing by nothing).
+
+**What that partition settles, and what it does not.** A dedupe only ever removes tokens from the
+written side, so a repeat makes a receipt-over-transcripts ratio *larger*, never smaller: a ratio
+above 1 cannot be explained by counting one message twice. Naming where the repeats sit therefore
+closes that explanation instead of opening one. It does not say why a message appears in two files —
+a resumed session, a compacted transcript and a copied directory all leave the same shape — and it
+says nothing about the bill.
+
 **A witness verdict is a statement about a reading, so the reading is printed.** Two runs of the
 same code over the same window can print a different witness split with nothing in the payload to
 say whether the corpus changed or the tool read a different corpus: a rotated log and a file cut
