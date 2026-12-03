@@ -205,3 +205,22 @@ def test_a_corpus_that_never_writes_twice_prints_a_measured_zero(tmp_path):
     assert "repeat/files" in flat
     assert "no token is written twice" in flat
     assert all(len(line) <= 80 for line in text.splitlines())
+
+
+def test_the_row_counts_repeats_outside_the_receipt_window(tmp_path):
+    # The row's scope is the whole corpus read, not the days the receipt
+    # bills: a repeat on a day the day table never mentions still prints,
+    # because "where do the repeats sit" is a question about the files.
+    scan = scan_of_files(
+        tmp_path,
+        {
+            "old.jsonl": [usage_line("m0", "2026-04-01T09:00:00Z", 700)],
+            "copy.jsonl": [usage_line("m0", "2026-04-01T09:00:00Z", 700)],
+            "a.jsonl": [usage_line("m1", "2026-05-04T10:00:00Z", 1000)],
+        },
+    )
+    payload = quotamirror.quiet_days(cache_with([("2026-05-04", 1000)]), scan, min_tokens=0)
+    assert payload["arbitration"]["file_repeat"]["multi_file_repeat_tokens"] == 700
+    flat = " ".join(quotamirror.render_quiet(payload).split())
+    assert "repeat/files" in flat
+    assert "700 of the 700 repeated token(s)" in flat
