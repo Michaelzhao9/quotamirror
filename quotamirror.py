@@ -664,11 +664,18 @@ def _attribution(cache, by_model):
     gaps.sort(key=lambda g: abs(g["gap"]), reverse=True)
 
     gap = model_total - daily_total
+    # A share needs a denominator. When the per-model view sums to 0 there is no
+    # view to divide by, and `0.0` would read as a measured share of nothing -
+    # the same shape the per-model rows stopped printing in 0.85.0.
+    gap_share = (abs(gap) / model_total) if model_total else None
+    gap_share_signed = (gap / model_total) if model_total else None
     return {
         "daily_total": daily_total,
         "model_total": model_total,
         "gap": gap,
-        "gap_share": (abs(gap) / model_total) if model_total else 0.0,
+        "gap_share": gap_share,
+        "gap_share_signed": gap_share_signed,
+        "gap_share_of": "per-model view" if model_total else None,
         "reconciled_models": reconciled,
         "models_compared": len(set(by_model) | set(daily_per_model)),
         "gap_models": len(gaps),
@@ -687,6 +694,17 @@ def _attribution(cache, by_model):
 
 def _fmt(n):
     return f"{n:,}" if isinstance(n, int) else str(n)
+
+
+def _signed_share(fraction):
+    """A percentage keeps the sign of the gap it divides; zero has no direction.
+
+    `gap +800` and `gap -800` used to print the same `(800.00%)`, so the
+    parenthetical could not tell a shortfall from an excess. A gap that rounds
+    to 0.00% is printed without a sign rather than as `+0.00%`.
+    """
+    pct = fraction * 100
+    return f"{pct:+.2f}%" if round(pct, 2) else f"{abs(pct):.2f}%"
 
 
 def redact_home(value: Any, home=None) -> Any:
@@ -756,11 +774,18 @@ def render_text(payload, source="(unknown)"):
     attribution = payload["attribution"]
     lines.append("ATTRIBUTION (the two lifetime views in the same file)")
     if attribution["models_compared"]:
+        share = attribution.get("gap_share_signed")
+        tail = f" ({_signed_share(share)} of the per-model view)" if share is not None else ""
         lines.append(
             f"  per-day view {_fmt(attribution['daily_total'])} - "
             f"per-model view {_fmt(attribution['model_total'])} - "
-            f"gap {_fmt(attribution['gap'])} ({attribution['gap_share'] * 100:.2f}%)"
+            f"gap {_fmt(attribution['gap'])}{tail}"
         )
+        if share is None:
+            lines.append(
+                "  the per-model view holds no tokens, so this gap has no "
+                "percentage - a share needs a denominator"
+            )
         lines.append(
             f"  {attribution['reconciled_models']} of {attribution['models_compared']} "
             "models reconcile"

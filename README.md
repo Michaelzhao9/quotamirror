@@ -87,7 +87,13 @@ A signed gap between the two lifetime views is only readable if the per-day view
 the same span. `scan` measures that span from the receipt's own two day tables and prints
 it with the gap: when the token table starts after the first activity row, the per-day
 figure is called a floor over the days it covers and the number of leading activity days
-is named. Each gap model also prints how many day rows name it and what share of its total
+is named. The total line names the view its percentage divides by and keeps the gap's own
+sign — on a receipt whose per-model view holds 200,000 tokens, `gap 12,800
+(+6.40% of the per-model view)`, not `(6.40%)` — so a shortfall and
+an excess cannot print the same number. When the per-model view sums to 0 there is no
+denominator, so no percentage is printed and a sentence says why; JSON carries
+`gap_share` (absolute, `null` without a denominator), `gap_share_signed` and
+`gap_share_of`. Each gap model also prints how many day rows name it and what share of its total
 those rows account for, so `300 of 200,000 (0.15%)` and a model the token table
 never mentions read differently. That second model prints `no day row`, not `daily 0`: an
 absent row is not a row that measured zero. JSON gains `attribution.span_verdict`
