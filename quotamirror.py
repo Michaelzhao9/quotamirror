@@ -735,7 +735,7 @@ def render_text(payload, source="(unknown)"):
     stale = payload.get("stale_days")
     if as_of and stale is not None:
         lines.append(
-            f"as of: {as_of} ({stale} days before today) - totals are a snapshot, not live use"
+            f"as of: {as_of} ({stale} day(s) before today) - totals are a snapshot, not live use"
         )
     elif as_of:
         lines.append(f"as of: {as_of} (staleness unknown: pass --today to measure)")
@@ -760,7 +760,21 @@ def render_text(payload, source="(unknown)"):
             )
     busiest = payload.get("busiest_day")
     if busiest:
-        lines.append(f"  busiest day {busiest['date']} with {_fmt(busiest['tokens'])} tokens")
+        # The day figure and the TOTAL above are read from two different tables.
+        # Naming the table is what stops a reader taking a day's tokens for a
+        # share of the lifetime total - they are not the same denominator.
+        lines.append(
+            f"  busiest day {busiest['date']} with {_fmt(busiest['tokens'])} tokens "
+            "in the day table"
+        )
+        if tokens["measured"] and busiest["tokens"] > tokens["total"]:
+            # A part larger than the whole is a contradiction a reader will catch,
+            # so it is stated and pointed at the rows that explain the difference.
+            lines.append(
+                "  that day alone holds more than the lifetime total above "
+                f"({_fmt(busiest['tokens'])} > {_fmt(tokens['total'])}): the two views "
+                "count different models, and the gap rows below name which"
+            )
     lines.append("")
 
     dollars = payload["dollars"]
@@ -842,9 +856,9 @@ def render_text(payload, source="(unknown)"):
     lines.append("COVERAGE")
     if coverage["activity_days"] or coverage["token_days"]:
         lines.append(
-            f"  activity {coverage['activity_days']} days "
+            f"  activity {coverage['activity_days']} day(s) "
             f"({_range(coverage['activity_first'], coverage['activity_last'])}) - "
-            f"token records {coverage['token_days']} days "
+            f"token records {coverage['token_days']} day(s) "
             f"({_range(coverage['tokens_first'], coverage['tokens_last'])})"
         )
         missing = coverage["activity_without_tokens"]

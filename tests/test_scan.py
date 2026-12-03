@@ -241,7 +241,9 @@ def test_text_receipt_states_gap_staleness_and_missing_days():
 
     text = quotamirror.render_text(payload, source="fixture.json")
 
-    assert "2026-10-25" in text and "3 days" in text
+    # Contract change 0.88.0: the staleness count uses the screen's own
+    # "day(s)" form, so a count of one cannot read "1 days".
+    assert "2026-10-25" in text and "3 day(s)" in text
     assert "294,166" in text
     assert "2026-04-01" in text
     assert "10,000" in text  # total tokens across all four buckets
