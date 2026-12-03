@@ -6,7 +6,7 @@ not one. The same screen splits the billed days a few lines later into exact,
 short and absent, and the aggregate divides the entire bill by the records that
 survived. Here the 27 days the meter check decides hold 16 exact days, where the
 ratio is 1.00x to the digit, and 11 short ones, and the gap the ratio names is
-exactly the amount the witness line counts as missing - 17,041,262,748 tokens,
+exactly the amount the witness line counts as missing - 900 tokens,
 the same figure printed twice on one screen and linked by nothing.
 
 Pinned here:

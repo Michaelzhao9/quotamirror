@@ -2,7 +2,7 @@
 
 `scan` prints one line for the whole receipt:
 
-    per-day view 36,688,873,258 - per-model view 36,817,121,322 - gap -128,248,064 (0.35%)
+    per-day view 200,000 - per-model view 200,700 - gap -700 (-0.35% of the per-model view)
 
 Two things were wrong with the parenthetical. It dropped the sign the gap
 carries, so an excess in the day view and a shortfall printed the same positive

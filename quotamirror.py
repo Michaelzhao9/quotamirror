@@ -7,6 +7,7 @@ import os
 import re
 import sys
 import tempfile
+import textwrap
 from pathlib import Path
 from typing import Any
 
@@ -4326,7 +4327,7 @@ def scan_usage(root, max_files=None, manifest=False):
     order = []
     entries = {}
 
-    for path in files:
+    for file_index, path in enumerate(files):
         try:
             file_stat = path.stat()
             content_hash = _content_hash(path)
@@ -4404,6 +4405,8 @@ def scan_usage(root, max_files=None, manifest=False):
                         "records": 0,
                         "naive_tokens": 0,
                         "naive_by_model": {},
+                        "day_tokens": {},
+                        "file_ids": set(),
                     }
                     entries[key] = entry
                     order.append(key)
@@ -4412,6 +4415,7 @@ def scan_usage(root, max_files=None, manifest=False):
                         bucket: max(entry["tokens"][bucket], tokens[bucket])
                         for bucket in CLAUDE_TOKEN_BUCKETS
                     }
+                entry["file_ids"].add(file_index)
                 entry["records"] += 1
                 entry["naive_tokens"] += sum(tokens.values())
                 naive_for_model = entry["naive_by_model"]
@@ -4419,6 +4423,9 @@ def scan_usage(root, max_files=None, manifest=False):
                 entry["models"].add(model)
                 if day:
                     entry["days"].add(day)
+                    entry["day_tokens"][day] = (
+                        entry["day_tokens"].get(day, 0) + sum(tokens.values())
+                    )
                 entry["scopes"].add("sidechain" if record.get("isSidechain") else "root")
 
     tokens = {bucket: 0 for bucket in CLAUDE_TOKEN_BUCKETS}
@@ -4503,6 +4510,167 @@ def scan_usage(root, max_files=None, manifest=False):
         result["manifest_total"] = len(facts)
         result["manifest_truncated"] = len(facts) > MANIFEST_LIMIT
     return result
+
+
+def _day_moves(scan, days=None):
+    """What the day table's earliest-day rule can move, measured on the scan.
+
+    `scan_usage` books every message id once, on the earliest day any of its
+    records carries (`day_attribution: earliest_recorded_day`). A screen that
+    then calls a day short has never said whether the tokens it cannot find were
+    booked on a neighbouring day instead, so this counts exactly that: ids whose
+    records touch more than one day inside `days`, and the record tokens those
+    records carry on the days after the earliest one.
+
+    File repeats are counted separately and are not a claim about days: the same
+    id written into two files on one day moves no token between days.
+    """
+    entries = (scan or {}).get("entries") or {}
+    # Days reach this from both sides: scan days are ISO strings, the receipt's
+    # day table is keyed by date objects. One scope, compared as strings.
+    scope = {str(day) for day in days} if days is not None else None
+    moves = {
+        "available": bool(entries),
+        "rule": "earliest_recorded_day",
+        "ids": len(entries),
+        "multi_day_ids": 0,
+        "later_day_tokens": 0,
+        "multi_file_ids": 0,
+        "multi_file_tokens": 0,
+    }
+    for entry in entries.values():
+        touched = sorted(
+            str(day)
+            for day in entry.get("days") or ()
+            if scope is None or str(day) in scope
+        )
+        if len(touched) > 1:
+            moves["multi_day_ids"] += 1
+            by_day = entry.get("day_tokens") or {}
+            moves["later_day_tokens"] += sum(by_day.get(day, 0) for day in touched[1:])
+        if len(entry.get("file_ids") or ()) > 1:
+            moves["multi_file_ids"] += 1
+            moves["multi_file_tokens"] += sum(entry["tokens"].values())
+    return moves
+
+
+def _attribution_block(scan, deciding, evidence, transcript_days=None, billed_days=None):
+    """The day table's own attribution rule, beside the gap it might explain.
+
+    `hidden_days` is the sharp end of the rule: a day the receipt bills whose
+    only transcript records are ids booked on an earlier day has no merged
+    total at all, so no comparison reaches it. Counted here so a day cannot
+    leave the comparison without a line saying it did.
+    """
+    block = {
+        "available": False,
+        "verdict": "not_measured",
+        "rule": None,
+        "ids": 0,
+        "days_compared": len(deciding or ()),
+        "multi_day_ids": 0,
+        "later_day_tokens": 0,
+        "multi_file_ids": 0,
+        "multi_file_tokens": 0,
+        "short_gap": 0,
+        "later_day_share": None,
+        "hidden_days": 0,
+        "hidden_tokens": 0,
+    }
+    moves = _day_moves(scan, days=set(deciding or ()))
+    if not moves["available"]:
+        return block
+    for key in (
+        "rule",
+        "ids",
+        "multi_day_ids",
+        "later_day_tokens",
+        "multi_file_ids",
+        "multi_file_tokens",
+    ):
+        block[key] = moves[key]
+    block["available"] = True
+    block["short_gap"] = int((evidence or {}).get("short_gap") or 0)
+    if block["short_gap"]:
+        block["later_day_share"] = round(
+            block["later_day_tokens"] / block["short_gap"], 6
+        )
+    known = {str(day) for day in (transcript_days or {})}
+    raw = (scan or {}).get("raw_tokens_by_day") or {}
+    for day, billed in (billed_days or {}).items():
+        key = str(day)
+        if key in known or not raw.get(key):
+            continue
+        block["hidden_days"] += 1
+        block["hidden_tokens"] += int(billed or 0)
+    whole = _day_moves(scan)
+    block["corpus_multi_day_ids"] = whole["multi_day_ids"]
+    block["corpus_later_day_tokens"] = whole["later_day_tokens"]
+    block["corpus_multi_file_ids"] = whole["multi_file_ids"]
+    block["verdict"] = "no_multi_day_id" if not block["multi_day_ids"] else "moves_measured"
+    return block
+
+
+def _attribution_lines(block):
+    """The attribution rule on the screen, with the numbers it can move.
+
+    A share is printed only beside a gap that can be its denominator, the same
+    rule the receipt's own percentages follow.
+    """
+    block = block or {}
+    if not block.get("available"):
+        return []
+    head = "    attribution  "
+    pad = " " * len(head)
+    ids = block.get("multi_day_ids") or 0
+    rule = block.get("rule") or "unknown"
+    hidden = block.get("hidden_days") or 0
+    hidden_note = ""
+    if hidden:
+        hidden_note = (
+            f"; {_fmt(hidden)} billed day(s) hold records the table booked on an "
+            f"earlier day, so no transcript total exists for them "
+            f"({_fmt(block.get('hidden_tokens') or 0)} token(s) billed there)"
+        )
+    if not ids:
+        whole_ids = block.get("corpus_multi_day_ids") or 0
+        if whole_ids:
+            # The rule does move something, just not anywhere this comparison
+            # reaches - the corpus number is printed so the zero is a scope,
+            # not an absence.
+            body = (
+                f"no message id is recorded on more than one day inside the compared "
+                f"days; {_fmt(whole_ids)} across the whole corpus carry "
+                f"{_fmt(block.get('corpus_later_day_tokens') or 0)} token(s) on a later "
+                f"day, none of them in this window"
+            )
+        else:
+            body = (
+                "no message id is recorded on more than one day inside the compared "
+                f"days, so the day table's {rule} rule moves nothing between them"
+            )
+        body += hidden_note
+        return textwrap.wrap(
+            body, width=80 - len(head), initial_indent=head, subsequent_indent=pad
+        )
+    later = block.get("later_day_tokens") or 0
+    gap = block.get("short_gap") or 0
+    word = "id" if ids == 1 else "ids"
+    body = (
+        f"{_fmt(ids)} message {word} recorded on more than one day; their later-day "
+        f"records carry {_fmt(later)} token(s)"
+    )
+    if gap:
+        body += f" = {block['later_day_share'] * 100:.4f}% of the {_fmt(gap)} short-day gap"
+    else:
+        body += (
+            ", and no short-day gap was measured here, so there is no denominator "
+            "for a share"
+        )
+    body += hidden_note
+    return textwrap.wrap(
+        body, width=80 - len(head), initial_indent=head, subsequent_indent=pad
+    )
 
 
 def _within(value, target, tolerance):
@@ -7711,6 +7879,7 @@ def _quiet_meter_check(
     receipt_tools=None,
     tools_by_day=None,
     raw_tokens_by_day=None,
+    scan=None,
 ):
     """Do the two token meters count the same thing, or only the same days?
 
@@ -7749,6 +7918,7 @@ def _quiet_meter_check(
         "reason": None,
     }
     block["evidence"] = _evidence_block()
+    block["attribution"] = _attribution_block(None, [], None)
     block.update(_model_axis({}, {}, [], tol))
     block["witness"] = _witness_axis(
         billed_days, transcript_written, floor, tol, written_unknown
@@ -7832,6 +8002,9 @@ def _quiet_meter_check(
         block["ratio_record_sum"] = round(receipt / written, 4)
     block["evidence"] = _evidence_split(
         witness_rows, deciding, billed_days, transcript_written, block["witness"]
+    )
+    block["attribution"] = _attribution_block(
+        scan, deciding, block["evidence"], transcript_days, billed_days
     )
 
     def _matches(ratio):
@@ -8141,6 +8314,7 @@ def _quiet_days(cache, scan, min_tokens=None, tolerance=None):
             receipt_tools=receipt_tools,
             tools_by_day=scan_tools,
             raw_tokens_by_day=scan_raw_tokens,
+            scan=scan,
         ),
         "rows": [],
     }
@@ -8230,6 +8404,7 @@ def _quiet_days(cache, scan, min_tokens=None, tolerance=None):
         receipt_tools=receipt_tools,
         tools_by_day=scan_tools,
         raw_tokens_by_day=scan_raw_tokens,
+        scan=scan,
     )
     rows = []
     day = start
@@ -8818,6 +8993,7 @@ def render_quiet(payload):
             # factor between two meters - and the gap it names is printed a
             # second time, unlinked, as the witness line's missing amount.
             lines.append(evidence_line)
+        lines.extend(_attribution_lines(block.get("attribution")))
         if block.get("days_matching_individually") is not None:
             # The aggregate can match while no single day does, so the pairs are
             # printed beside it rather than implied by it.
