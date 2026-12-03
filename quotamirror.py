@@ -4694,6 +4694,17 @@ def _within(value, target, tolerance):
     return abs(value - target) / abs(target) <= tolerance
 
 
+def _pct(fraction):
+    """A measured fraction as the percentage a screen shows, trailing zeros kept as one."""
+    return f"{round(fraction * 100, 1):g}%"
+
+
+def _band_miss(multiple):
+    """A distance measured in tolerance widths: 5.0 reads as 5.0, not 5."""
+    text = f"{multiple:,.2f}".rstrip("0")
+    return text + "0" if text.endswith(".") else text
+
+
 def crosscheck_days(cache_days, scan, min_tokens=1_000_000, tolerance=0.02):
     """Compare each cache day with merged-message and raw-record totals.
 
@@ -4753,6 +4764,12 @@ def crosscheck_days(cache_days, scan, min_tokens=1_000_000, tolerance=0.02):
             closer = "merged"
         else:
             closer = "neither"
+        # How far outside the band the merged total sat, in multiples of that band.
+        # None when merged is 0: a distance from nothing is not a distance.
+        if merged > 0 and tolerance > 0:
+            band_miss = round(abs(cache_value - merged) / merged / tolerance, 2)
+        else:
+            band_miss = None
         rows.append(
             {
                 "date": date,
@@ -4760,8 +4777,10 @@ def crosscheck_days(cache_days, scan, min_tokens=1_000_000, tolerance=0.02):
                 "merged": merged,
                 "naive": naive,
                 "duplicate_tokens": naive - merged,
+                "duplicate_share": (round((naive - merged) / naive, 4) if naive else None),
                 "closer_to": closer,
                 "cache_over_merged": (round(cache_value / merged, 4) if merged else None),
+                "merged_band_miss": band_miss,
             }
         )
 
@@ -4786,6 +4805,16 @@ def crosscheck_days(cache_days, scan, min_tokens=1_000_000, tolerance=0.02):
     result["days_matching_record_sum"] = record_sum_days
     result["days_matching_merged"] = merged_days
     result["days_matching_neither"] = neither_days
+    misses = [row for row in rows if row["merged_band_miss"] is not None]
+    result["merged_band_miss_min"] = (
+        min(row["merged_band_miss"] for row in misses) if misses else None
+    )
+    result["merged_band_miss_day"] = (
+        min(misses, key=lambda row: row["merged_band_miss"])["date"] if misses else None
+    )
+    shares = [row["duplicate_share"] for row in rows if row["duplicate_share"] is not None]
+    result["duplicate_share_min"] = min(shares) if shares else None
+    result["duplicate_share_max"] = max(shares) if shares else None
     if not rows:
         result["verdict"] = "no_overlap"
         if shared["coverage"] == "shared_days":
@@ -4801,12 +4830,26 @@ def crosscheck_days(cache_days, scan, min_tokens=1_000_000, tolerance=0.02):
     elif record_sum_days > merged_days:
         result["coverage"] = "shared_days"
         result["verdict"] = "record_sum_confirmed"
-        result["reason"] = (
+        reason = (
             f"{record_sum_days} of {len(rows)} comparable day(s) match the record sum and "
             f"{merged_days if merged_days else 'none'} match the merged total: this cache counts "
             f"repeated writes of the same "
             "message, so its day table is a record sum and not a bill"
         )
+        if merged_days == 0 and result["merged_band_miss_min"] is not None:
+            # A bare "none" reads as a broken rule. Name the distance instead.
+            span = ""
+            if result["duplicate_share_min"] is not None:
+                span = (
+                    f"every comparable day carries {_pct(result['duplicate_share_min'])} to "
+                    f"{_pct(result['duplicate_share_max'])} duplicate tokens and "
+                )
+            reason += (
+                f" ({span}the closest any comparable day came to the merged total was "
+                f"{_band_miss(result['merged_band_miss_min'])} times the "
+                f"{round(tolerance * 100)}% band, so no comparable day put it inside)"
+            )
+        result["reason"] = reason
     elif merged_days > record_sum_days:
         result["coverage"] = "shared_days"
         result["verdict"] = "merged_confirmed"
