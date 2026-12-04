@@ -5182,6 +5182,26 @@ def _neither_shape(cache_value, merged, naive):
     return "between_totals"
 
 
+def _bucket_split_phrase(result, first, second):
+    """The four buckets with their sum, for a run where a day matched both.
+
+    Every comparable day lands in exactly one of record sum only / merged only /
+    both / neither. The both bucket used to be counted in no column, so the
+    printed counts fell short of the days compared and a verdict could say
+    "none match the merged total" on a run where a day did.
+    """
+    record = result.get("days_matching_record_sum") or 0
+    merged = result.get("days_matching_merged") or 0
+    both = result.get("days_matching_both") or 0
+    neither = result.get("days_matching_neither") or 0
+    compared = result.get("days_compared") or 0
+    return (
+        f"{record} of {compared} comparable day(s) match the {first} alone, "
+        f"{both} match both totals, {merged} match the {second} alone and "
+        f"{neither} match neither ({record + both + merged + neither} = {compared})"
+    )
+
+
 def _neither_direction_clause(result):
     """Which side of the two transcript totals each non-matching day fell on.
 
@@ -5246,6 +5266,7 @@ def crosscheck_days(cache_days, scan, min_tokens=1_000_000, tolerance=0.02):
         "naive_tokens": 0,
         "worst_day": None,
         "days_matching_neither": 0,
+        "days_matching_both": 0,
         "neither_above_record_sum": 0,
         "neither_between_totals": 0,
         "neither_below_merged": 0,
@@ -5323,9 +5344,11 @@ def crosscheck_days(cache_days, scan, min_tokens=1_000_000, tolerance=0.02):
     record_sum_days = sum(1 for row in rows if row["closer_to"] == "record_sum")
     merged_days = sum(1 for row in rows if row["closer_to"] == "merged")
     neither_days = sum(1 for row in rows if row["closer_to"] == "neither")
+    both_days = sum(1 for row in rows if row["closer_to"] == "both")
     result["days_matching_record_sum"] = record_sum_days
     result["days_matching_merged"] = merged_days
     result["days_matching_neither"] = neither_days
+    result["days_matching_both"] = both_days
     shapes = [row["neither_shape"] for row in rows if row["neither_shape"]]
     result["neither_above_record_sum"] = shapes.count("above_record_sum")
     result["neither_between_totals"] = shapes.count("between_totals")
@@ -5358,13 +5381,23 @@ def crosscheck_days(cache_days, scan, min_tokens=1_000_000, tolerance=0.02):
     elif record_sum_days > merged_days:
         result["coverage"] = "shared_days"
         result["verdict"] = "record_sum_confirmed"
-        reason = (
-            f"{record_sum_days} of {len(rows)} comparable day(s) match the record sum and "
-            f"{merged_days if merged_days else 'none'} match the merged total: this cache counts "
-            f"repeated writes of the same "
-            "message, so its day table is a record sum and not a bill"
-        )
-        if merged_days == 0 and result["merged_band_miss_min"] is not None:
+        if both_days:
+            # A day inside both bands is a vote for neither shape on its own,
+            # but it must still be counted: without it the columns do not add up
+            # and "none match the merged total" can be printed while one does.
+            reason = (
+                _bucket_split_phrase(result, "record sum", "merged total")
+                + ": this cache counts repeated writes of the same message, so its day "
+                "table is a record sum and not a bill"
+            )
+        else:
+            reason = (
+                f"{record_sum_days} of {len(rows)} comparable day(s) match the record sum and "
+                f"{merged_days if merged_days else 'none'} match the merged total: this cache counts "
+                f"repeated writes of the same "
+                "message, so its day table is a record sum and not a bill"
+            )
+        if merged_days == 0 and not both_days and result["merged_band_miss_min"] is not None:
             # A bare "none" reads as a broken rule. Name the distance instead.
             span = ""
             if result["duplicate_share_min"] is not None:
@@ -5382,20 +5415,33 @@ def crosscheck_days(cache_days, scan, min_tokens=1_000_000, tolerance=0.02):
     elif merged_days > record_sum_days:
         result["coverage"] = "shared_days"
         result["verdict"] = "merged_confirmed"
-        result["reason"] = (
-            f"{merged_days} of {len(rows)} comparable day(s) match the merged total and "
-            f"{record_sum_days if record_sum_days else 'none'} match the record sum: on this corpus "
-            f"the cache's day table is "
-            "one count per message"
-        ) + _neither_direction_clause(result)
+        if both_days:
+            head = (
+                _bucket_split_phrase(result, "merged total", "record sum")
+                + ": on this corpus the cache's day table is one count per message"
+            )
+        else:
+            head = (
+                f"{merged_days} of {len(rows)} comparable day(s) match the merged total and "
+                f"{record_sum_days if record_sum_days else 'none'} match the record sum: on this corpus "
+                f"the cache's day table is "
+                "one count per message"
+            )
+        result["reason"] = head + _neither_direction_clause(result)
     else:
         result["coverage"] = "shared_days"
         if record_sum_days:
             result["verdict"] = "mixed"
-            result["reason"] = (
-                f"the comparable days split evenly ({record_sum_days} record sum, {merged_days} "
-                f"merged, {neither_days} matching neither), so neither shape describes the table"
-            )
+            if both_days:
+                result["reason"] = (
+                    _bucket_split_phrase(result, "record sum", "merged total")
+                    + ", so neither shape describes the table"
+                )
+            else:
+                result["reason"] = (
+                    f"the comparable days split evenly ({record_sum_days} record sum, {merged_days} "
+                    f"merged, {neither_days} matching neither), so neither shape describes the table"
+                )
         else:
             # Both sides matched nothing. Calling that a split would invent a tie
             # between two shapes when neither shape was supported by a single day.
@@ -10351,6 +10397,7 @@ def _undecided_arbitration(floor, tol, reason):
         "days_matching_record_sum": 0,
         "days_matching_merged": 0,
         "days_matching_neither": 0,
+        "days_matching_both": 0,
         "cache_tokens": 0,
         "merged_tokens": 0,
         "naive_tokens": 0,
