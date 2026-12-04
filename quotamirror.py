@@ -4705,6 +4705,55 @@ def _band_miss(multiple):
     return text + "0" if text.endswith(".") else text
 
 
+def _neither_shape(cache_value, merged, naive):
+    """Which side of the two transcript totals a non-matching count fell on.
+
+    `merged` is never above `naive` (one message counted once is at most every
+    record counted), so three cases exhaust the space: above every record on
+    disk, between the deduped and the raw total, below even the deduped total.
+    """
+    if cache_value > naive:
+        return "above_record_sum"
+    if cache_value < merged:
+        return "below_merged"
+    return "between_totals"
+
+
+def _neither_direction_clause(result):
+    """Which side of the two transcript totals each non-matching day fell on.
+
+    A bare count of days that match neither reads as an unexplained residue; the
+    direction says whether the cache bills records this machine does not hold
+    (above every record) or the cache itself is short. Empty when no day matched
+    neither, so the clause cannot print a zero.
+    """
+    count = result.get("days_matching_neither") or 0
+    if not count:
+        return ""
+    above = result.get("neither_above_record_sum") or 0
+    between = result.get("neither_between_totals") or 0
+    below = result.get("neither_below_merged") or 0
+    if above == count:
+        tokens = result.get("neither_above_tokens") or 0
+        share = ""
+        if result.get("cache_tokens"):
+            share = f", {_pct(tokens / result['cache_tokens'])} of the compared bill"
+        return (
+            f"; the {count} day(s) matching neither all bill more than every surviving record "
+            f"({tokens:,} token(s){share}), so the difference there is records this machine does "
+            "not hold, not repeated writes"
+        )
+    parts = []
+    if above:
+        parts.append(f"{above} bill more than every surviving record")
+    if between:
+        parts.append(f"{between} sit between the two totals")
+    if below:
+        parts.append(f"{below} bill below the deduped total")
+    joined = ", ".join(parts[:-1]) + (f" and {parts[-1]}" if len(parts) > 1 else parts[0])
+    return f"; of the {count} day(s) matching neither, {joined}"
+
+
 def crosscheck_days(cache_days, scan, min_tokens=1_000_000, tolerance=0.02):
     """Compare each cache day with merged-message and raw-record totals.
 
@@ -4733,6 +4782,11 @@ def crosscheck_days(cache_days, scan, min_tokens=1_000_000, tolerance=0.02):
         "merged_tokens": 0,
         "naive_tokens": 0,
         "worst_day": None,
+        "days_matching_neither": 0,
+        "neither_above_record_sum": 0,
+        "neither_between_totals": 0,
+        "neither_below_merged": 0,
+        "neither_above_tokens": 0,
         "tolerance": tolerance,
         "min_tokens": min_tokens,
     }
@@ -4779,6 +4833,7 @@ def crosscheck_days(cache_days, scan, min_tokens=1_000_000, tolerance=0.02):
                 "duplicate_tokens": naive - merged,
                 "duplicate_share": (round((naive - merged) / naive, 4) if naive else None),
                 "closer_to": closer,
+                "neither_shape": (_neither_shape(cache_value, merged, naive) if closer == "neither" else None),
                 "cache_over_merged": (round(cache_value / merged, 4) if merged else None),
                 "merged_band_miss": band_miss,
             }
@@ -4805,6 +4860,13 @@ def crosscheck_days(cache_days, scan, min_tokens=1_000_000, tolerance=0.02):
     result["days_matching_record_sum"] = record_sum_days
     result["days_matching_merged"] = merged_days
     result["days_matching_neither"] = neither_days
+    shapes = [row["neither_shape"] for row in rows if row["neither_shape"]]
+    result["neither_above_record_sum"] = shapes.count("above_record_sum")
+    result["neither_between_totals"] = shapes.count("between_totals")
+    result["neither_below_merged"] = shapes.count("below_merged")
+    result["neither_above_tokens"] = sum(
+        row["cache"] for row in rows if row["neither_shape"] == "above_record_sum"
+    )
     misses = [row for row in rows if row["merged_band_miss"] is not None]
     result["merged_band_miss_min"] = (
         min(row["merged_band_miss"] for row in misses) if misses else None
@@ -4849,6 +4911,7 @@ def crosscheck_days(cache_days, scan, min_tokens=1_000_000, tolerance=0.02):
                 f"{_band_miss(result['merged_band_miss_min'])} times the "
                 f"{round(tolerance * 100)}% band, so no comparable day put it inside)"
             )
+        reason += _neither_direction_clause(result)
         result["reason"] = reason
     elif merged_days > record_sum_days:
         result["coverage"] = "shared_days"
@@ -4858,7 +4921,7 @@ def crosscheck_days(cache_days, scan, min_tokens=1_000_000, tolerance=0.02):
             f"{record_sum_days if record_sum_days else 'none'} match the record sum: on this corpus "
             f"the cache's day table is "
             "one count per message"
-        )
+        ) + _neither_direction_clause(result)
     else:
         result["coverage"] = "shared_days"
         result["verdict"] = "mixed"
