@@ -295,3 +295,44 @@ def test_direction_counts_are_zero_and_tokens_null_free_when_nothing_matched_nei
     assert result["neither_between_totals"] == 0
     assert result["neither_below_merged"] == 0
     assert result["neither_above_tokens"] == 0
+
+
+def test_a_tie_where_no_day_matched_either_total_does_not_claim_a_split():
+    # 2.5e9 and 5e9 are the two totals; the cache bills 7e9 and 1e9, so no day
+    # is within tolerance of either one. "zero record sum, zero merged" is not a
+    # tie between two shapes -- there is nothing to split.
+    cache = {"2026-10-09": 7_000_000_000, "2026-10-10": 1_000_000_000}
+    transcripts = scan(
+        {
+            "2026-10-09": day(2_500_000_000, naive_tokens=5_000_000_000),
+            "2026-10-10": day(4_000_000_000, naive_tokens=6_000_000_000),
+        }
+    )
+
+    result = quotamirror.crosscheck_days(cache, transcripts, min_tokens=1_000_000)
+
+    assert result["days_matching_neither"] == 2
+    assert "split evenly" not in result["reason"]
+    assert "no comparable day matched either total" in result["reason"]
+    assert result["verdict"] not in ("record_sum_confirmed", "merged_confirmed")
+
+
+def test_a_tie_names_the_direction_of_the_days_that_matched_neither():
+    cache = {
+        "2026-10-09": 5_000_000_000,  # record sum
+        "2026-10-10": 2_500_000_000,  # merged
+        "2026-10-11": 3_000_000_000,  # between the two totals
+    }
+    transcripts = scan(
+        {
+            "2026-10-09": day(2_500_000_000, naive_tokens=5_000_000_000),
+            "2026-10-10": day(2_500_000_000, naive_tokens=5_000_000_000),
+            "2026-10-11": day(1_000_000_000, naive_tokens=5_000_000_000),
+        }
+    )
+
+    result = quotamirror.crosscheck_days(cache, transcripts, min_tokens=1_000_000)
+
+    assert result["verdict"] == "mixed"
+    assert "1 day(s) matching neither" in result["reason"]
+    assert "1 sit between the two totals" in result["reason"]

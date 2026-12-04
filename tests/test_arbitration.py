@@ -230,7 +230,9 @@ def test_compare_tolerance_decides_whether_a_day_is_a_match(tmp_path):
 
     assert strict["tolerance"] == 0.02
     assert strict["days"][0]["closer_to"] == "neither"
-    assert strict["verdict"] == "mixed"
+    # 0 days on each side is not a tie between two shapes: nothing matched, so
+    # the verdict says that instead of calling the day an even split.
+    assert strict["verdict"] == "no_match"
     assert loose["tolerance"] == 0.05
     assert loose["days"][0]["closer_to"] == "merged"
     assert loose["verdict"] == "merged_confirmed"

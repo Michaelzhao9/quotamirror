@@ -5246,11 +5246,21 @@ def crosscheck_days(cache_days, scan, min_tokens=1_000_000, tolerance=0.02):
         ) + _neither_direction_clause(result)
     else:
         result["coverage"] = "shared_days"
-        result["verdict"] = "mixed"
-        result["reason"] = (
-            f"the comparable days split evenly ({record_sum_days} record sum, {merged_days} "
-            f"merged, {neither_days} matching neither), so neither shape describes the table"
-        )
+        if record_sum_days:
+            result["verdict"] = "mixed"
+            result["reason"] = (
+                f"the comparable days split evenly ({record_sum_days} record sum, {merged_days} "
+                f"merged, {neither_days} matching neither), so neither shape describes the table"
+            )
+        else:
+            # Both sides matched nothing. Calling that a split would invent a tie
+            # between two shapes when neither shape was supported by a single day.
+            result["verdict"] = "no_match"
+            result["reason"] = (
+                f"no comparable day matched either total ({neither_days} matching neither out of "
+                f"{len(rows)} compared), so neither shape is supported by a day"
+            )
+        result["reason"] += _neither_direction_clause(result)
     return result
 
 
