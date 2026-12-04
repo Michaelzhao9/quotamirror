@@ -104,9 +104,17 @@ def test_nested_groups_its_options_by_what_they_do(capsys):
 def test_nested_grouping_does_not_drop_an_option(capsys):
     text = _help(capsys, "nested")
     options = _options(text)
-    for flag in ("--path", "--json", "--max-files", "--cache", "--min-tokens", "--tolerance"):
+    for flag in (
+        "--path",
+        "--json",
+        "--max-files",
+        "--cache",
+        "--min-tokens",
+        "--tolerance",
+        "--days-store",
+    ):
         assert flag in options, f"{flag} disappeared from nested --help\n{text}"
-    assert len([flag for flag in options if flag not in ("-h", "--help")]) == 6, sorted(options)
+    assert len([flag for flag in options if flag not in ("-h", "--help")]) == 7, sorted(options)
 
 
 def test_no_group_heading_stands_over_nothing(capsys):

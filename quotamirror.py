@@ -2725,6 +2725,325 @@ def store_reading(store_dir, corpus, payload, taken_at=None):
     return {"name": name, "kept": len(kept) - pruned, "pruned": pruned}
 
 
+# A comparable-bill total is a number on a screen; the rows under it are what
+# makes the number auditable after the fact. Without them a second run prints a
+# different total and nobody can say whether the corpus changed, the floor moved
+# a day out, or the same days were counted differently - which is exactly the
+# confusion this store exists to end.
+DAY_STORE_SCHEMA = 1
+DAY_TABLE_KIND = "day-table"
+
+# Five tables make a week of runs comparable; a store that grows without bound
+# is a corpus of its own, and the rows are cheap only while they stay few.
+DAY_STORE_KEEP = 5
+
+DAY_STORE_DEFAULT = Path.home() / ".cache" / "quotamirror" / "days"
+
+_DAY_STEM = re.compile(
+    r"^days-(?P<corpus>[0-9a-f]{12})-(?P<stamp>\d{8}T\d{6}Z)(?:-(?P<sequence>\d+))?$"
+)
+
+
+def day_table_of(payload):
+    """The per-day rows under a nested run's comparable total, as one document.
+
+    Only what a second run needs to reproduce the total and to explain a move:
+    the comparable rows, the days one side held alone, the days under the floor,
+    and the floor and tolerance that decided all three. The corpus path is left
+    out on purpose - the table is a record of numbers, not of this machine.
+    """
+    arbitration = (payload.get("inflation") or {}).get("arbitration") or {}
+    windows = payload.get("windows") or {}
+    comparable = [
+        {
+            "date": row.get("date"),
+            "cache": int(row.get("cache") or 0),
+            "merged": int(row.get("merged") or 0),
+            "naive": int(row.get("naive") or 0),
+            "closer_to": row.get("closer_to"),
+            "neither_shape": row.get("neither_shape"),
+        }
+        for row in (arbitration.get("days") or [])
+        if row.get("date")
+    ]
+    return {
+        "kind": DAY_TABLE_KIND,
+        "schema": DAY_STORE_SCHEMA,
+        "floor": int(arbitration.get("min_tokens") or 0),
+        "tolerance": arbitration.get("tolerance"),
+        "comparable": comparable,
+        "below_floor": sorted(arbitration.get("below_floor_days") or []),
+        "cache_only": sorted(windows.get("days_cache_only") or []),
+        "transcript_only": sorted(windows.get("days_transcript_only") or []),
+        "comparable_cache_tokens": sum(row["cache"] for row in comparable),
+    }
+
+
+def _day_names(store_dir, corpus):
+    """Every stored day table for this corpus, oldest first."""
+    try:
+        entries = list(Path(store_dir).iterdir())
+    except FileNotFoundError:
+        return []
+    names = []
+    for entry in entries:
+        if not entry.is_file() or entry.suffix != ".json":
+            continue
+        match = _DAY_STEM.match(entry.stem)
+        if not match or match.group("corpus") != corpus:
+            continue
+        names.append((match.group("stamp"), int(match.group("sequence") or 0), entry.name))
+    names.sort()
+    return names
+
+
+def _stamp_instant(stamp):
+    return (
+        f"{stamp[0:4]}-{stamp[4:6]}-{stamp[6:8]}"
+        f"T{stamp[9:11]}:{stamp[11:13]}:{stamp[13:15]}Z"
+    )
+
+
+def load_day_table(store_dir, corpus):
+    """The newest stored day table for this corpus, or a stated absence.
+
+    Returns `(table, name, taken_at, skipped)`. A file that cannot be read as a
+    day table is skipped and counted, never treated as the newest table: the
+    store is a convenience, and an unreadable convenience must not stop the
+    measurement in hand.
+    """
+    skipped = 0
+    for stamp, _sequence, name in reversed(_day_names(store_dir, corpus)):
+        path = Path(store_dir) / name
+        try:
+            document = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            skipped += 1
+            continue
+        if (
+            not isinstance(document, dict)
+            or document.get("kind") != DAY_TABLE_KIND
+            or not isinstance(document.get("comparable"), list)
+        ):
+            skipped += 1
+            continue
+        return document, name, _stamp_instant(stamp), skipped
+    return None, None, None, skipped
+
+
+def store_day_table(store_dir, corpus, document, taken_at=None):
+    """Write this run's day table beside the earlier ones for the same corpus.
+
+    One file per run, `days-<corpus>-<stamp>.json`, mode 0600, written through a
+    temporary file so a crash leaves the earlier tables intact. Only the newest
+    `DAY_STORE_KEEP` are kept per corpus.
+    """
+    store_dir = Path(store_dir)
+    if store_dir.is_symlink():
+        raise ValueError(f"refusing symlink day store: {store_dir}")
+    store_dir.mkdir(parents=True, exist_ok=True)
+    stamp = (taken_at or _utc_stamp()).replace("-", "").replace(":", "")
+    taken = [sequence for known, sequence, _name in _day_names(store_dir, corpus) if known == stamp]
+    if taken:
+        # Two runs in the same second are two tables, not one overwritten.
+        name = f"days-{corpus}-{stamp}-{max(taken) + 1}.json"
+    else:
+        name = f"days-{corpus}-{stamp}.json"
+    target = store_dir / name
+    handle, temporary = tempfile.mkstemp(prefix=f".{name}.", dir=store_dir)
+    try:
+        os.fchmod(handle, 0o600)
+        with os.fdopen(handle, "w", encoding="utf-8") as out:
+            json.dump(document, out, indent=2, sort_keys=True)
+            out.write("\n")
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(temporary, target)
+    finally:
+        try:
+            os.unlink(temporary)
+        except FileNotFoundError:
+            pass
+    kept = _day_names(store_dir, corpus)
+    pruned = 0
+    for _stamp, _sequence, old in kept[:-DAY_STORE_KEEP]:
+        (store_dir / old).unlink()
+        pruned += 1
+    return {"name": name, "kept": len(kept) - pruned, "pruned": pruned}
+
+
+def _now_state(date, table):
+    """Why a day that used to be comparable is not any more, in the table's words."""
+    if date in (table.get("below_floor") or []):
+        return "below_floor"
+    if date in (table.get("cache_only") or []):
+        return "cache_only"
+    if date in (table.get("transcript_only") or []):
+        return "transcript_only"
+    return None
+
+
+def day_movement(prior, current):
+    """What changed between two day tables, in the terms that add up.
+
+    Three kinds of change exhaust a comparable-total move: a day entered the
+    comparison, a day left it, or the same day was counted differently. The
+    residual is returned rather than absorbed - if the three do not add up to
+    the printed delta, that is the finding, not a rounding detail.
+    """
+    prior_rows = {row["date"]: row for row in prior.get("comparable") or [] if row.get("date")}
+    current_rows = {row["date"]: row for row in current.get("comparable") or [] if row.get("date")}
+    entered = []
+    restated = []
+    for day in sorted(current_rows):
+        row = current_rows[day]
+        before = prior_rows.get(day)
+        if before is None:
+            was = _now_state(day, prior) or "absent"
+            entered.append({"date": day, "tokens": int(row["cache"]), "was": was})
+        elif int(before["cache"]) != int(row["cache"]):
+            restated.append(
+                {
+                    "date": day,
+                    "before": int(before["cache"]),
+                    "after": int(row["cache"]),
+                    "delta": int(row["cache"]) - int(before["cache"]),
+                }
+            )
+    left = []
+    for day in sorted(prior_rows):
+        if day in current_rows:
+            continue
+        now = _now_state(day, current) or "absent"
+        left.append({"date": day, "tokens": int(prior_rows[day]["cache"]), "now": now})
+    prior_total = int(prior.get("comparable_cache_tokens") or 0)
+    current_total = int(current.get("comparable_cache_tokens") or 0)
+    prior_rows_total = sum(row["cache"] for row in prior_rows.values())
+    delta = current_total - prior_total
+    named = (
+        sum(row["tokens"] for row in entered)
+        + sum(row["delta"] for row in restated)
+        - sum(row["tokens"] for row in left)
+    )
+    return {
+        "available": True,
+        "prior_comparable_cache_tokens": prior_total,
+        "current_comparable_cache_tokens": current_total,
+        "delta_tokens": delta,
+        "entered": entered,
+        "left": left,
+        "restated": restated,
+        "unchanged": len(set(prior_rows) & set(current_rows)) - len(restated),
+        "reconciled": named == delta,
+        "residual_tokens": delta - named,
+        "inconsistent_prior": prior_rows_total != prior_total,
+        "prior_residual_tokens": prior_total - prior_rows_total,
+    }
+
+
+def _day_store_lines(store):
+    """The movement line, or the reason there is no move to print.
+
+    A store that was just created has nothing to compare against, and saying
+    "moved 0" there would dress up a first reading as a finding.
+    """
+    if not store:
+        return []
+    if not store.get("available"):
+        reason = store.get("reason") or (
+            "no earlier day table is stored for this corpus yet"
+        )
+        lines = _wrap("  earlier day table : ", f"{reason} - this run reports no move")
+        stored = store.get("stored_as")
+        if stored:
+            rows = store.get("rows")
+            counted = f"{rows} row(s) " if rows is not None else ""
+            lines.extend(
+                _wrap(
+                    " " * 22,
+                    f"; its {counted}were stored as {stored}, so the next run can say "
+                    "what moved",
+                )
+            )
+        return lines
+    movement = store.get("movement") or {}
+    if not movement:
+        return []
+    taken = store.get("taken_at") or "unknown"
+    head = (
+        f"taken {taken} -- comparable bill "
+        f"{movement['current_comparable_cache_tokens']:,} vs "
+        f"{movement['prior_comparable_cache_tokens']:,} then, "
+        f"moved {movement['delta_tokens']:+,}"
+    )
+    lines = _wrap("  earlier day table : ", head)
+    if movement.get("inconsistent_prior"):
+        lines.extend(
+            _wrap(
+                "  stored rows       : ",
+                "the table taken then declares "
+                f"{movement['prior_comparable_cache_tokens']:,} but its rows add up to "
+                f"{movement['prior_comparable_cache_tokens'] - movement['prior_residual_tokens']:,} "
+                f"(residual {movement['prior_residual_tokens']:+,}); the stored table is "
+                "reported as inconsistent, so the move above is against its stated total",
+            )
+        )
+    if not (movement["entered"] or movement["left"] or movement["restated"]):
+        lines.extend(
+            _wrap(
+                " " * 22,
+                "no day entered, left or changed, so the two runs counted the same days the "
+                "same way",
+            )
+        )
+        return lines
+    parts = []
+    if movement["left"]:
+        reasons = {}
+        for row in movement["left"]:
+            reasons[row["now"]] = reasons.get(row["now"], 0) + 1
+        reasons_text = ", ".join(f"{count} {_now_noun(now)}" for now, count in reasons.items())
+        parts.append(
+            f"{len(movement['left'])} day(s) left the comparison carrying "
+            f"{sum(row['tokens'] for row in movement['left']):,} ({reasons_text})"
+        )
+    if movement["entered"]:
+        parts.append(
+            f"{len(movement['entered'])} entered carrying "
+            f"{sum(row['tokens'] for row in movement['entered']):,}"
+        )
+    if movement["restated"]:
+        parts.append(
+            f"{len(movement['restated'])} restated by "
+            f"{sum(row['delta'] for row in movement['restated']):+,}"
+        )
+    lines.extend(_wrap(" " * 22, ", ".join(parts)))
+    closing = (
+        "the change is in what could be compared, not in how one set of days was counted"
+        if movement["left"] and not movement["restated"]
+        else "the same corpus counted differently, day by day"
+    )
+    lines.extend(_wrap(" " * 22, f" -- {closing}"))
+    if not movement["reconciled"]:
+        lines.extend(
+            _wrap(
+                " " * 22,
+                f"the named days do not add up to the move: residual "
+                f"{movement['residual_tokens']:+,} (reported, not absorbed)",
+            )
+        )
+    return lines
+
+
+def _now_noun(state):
+    return {
+        "below_floor": "below the token floor",
+        "cache_only": "now in the cache table only",
+        "transcript_only": "now in the transcripts only",
+        "absent": "gone from both tables",
+    }.get(state, state)
+
+
 def revise_report(store, cache_path, receipt):
     """Compare this receipt's numbers with the most recent earlier reading."""
     current = reading_of(receipt)
@@ -4800,6 +5119,7 @@ def crosscheck_days(cache_days, scan, min_tokens=1_000_000, tolerance=0.02):
     shared = _table_overlap(cache_days, transcript_days, "cache table", "transcript")
     rows = []
     below_floor = 0
+    below_floor_days = []
     for date in shared["days_both"]:
         entry = transcript_days[date] or {}
         merged = int(entry.get("total_tokens") or 0)
@@ -4807,6 +5127,7 @@ def crosscheck_days(cache_days, scan, min_tokens=1_000_000, tolerance=0.02):
         cache_value = int(cache_days.get(date) or 0)
         if max(cache_value, merged, naive) < min_tokens:
             below_floor += 1
+            below_floor_days.append(date)
             continue
         near_merged = _within(cache_value, merged, tolerance)
         near_naive = _within(cache_value, naive, tolerance)
@@ -4845,6 +5166,7 @@ def crosscheck_days(cache_days, scan, min_tokens=1_000_000, tolerance=0.02):
     result["days"] = rows
     result["days_compared"] = len(rows)
     result["days_below_floor"] = below_floor
+    result["below_floor_days"] = below_floor_days
     result["days_cache_only"] = len(shared["days_left_only"])
     result["days_transcript_only"] = len(shared["days_right_only"])
     result["cache_tokens"] = sum(row["cache"] for row in rows)
@@ -10239,6 +10561,7 @@ def render_nested(payload):
             f"{worst['duplicate_tokens']:,} tokens of a {worst['naive_tokens']:,} record sum "
             f"({worst['merged_tokens']:,} merged)"
         )
+    lines.extend(_day_store_lines(payload.get("day_store")))
     lines.append(
         f"  cache_read    : {payload['cache_read']['tokens']:,} tokens = "
         f"{payload['cache_read']['share_of_total_pct']}% of the deduped total, outside the share basis"
@@ -11403,6 +11726,15 @@ def main(argv=None):
         ),
     )
     _add_floor_args(nested_thresholds)
+    nested_output.add_argument(
+        "--days-store",
+        default=None,
+        metavar="DIR",
+        help=(
+            "keep this run's per-day comparison rows in DIR, so the next run can say which "
+            "days entered, left or were restated instead of printing a bare different total"
+        ),
+    )
     nested_output.add_argument("--json", action="store_true", help="machine-readable payload")
     compare = sub.add_parser(
         "compare",
@@ -11652,6 +11984,39 @@ def main(argv=None):
         )
         payload["source"] = str(root)
         payload["cache_source"] = args.cache
+        if args.days_store:
+            store_dir = Path(args.days_store).expanduser()
+            corpus = store_corpus_key(root)
+            arbitration = (payload.get("inflation") or {}).get("arbitration") or {}
+            if not arbitration.get("available"):
+                payload["day_store"] = {
+                    "available": False,
+                    "reason": arbitration.get("reason") or (
+                        "no comparable day table was computed, so there is no row to store"
+                    ),
+                }
+            else:
+                current = day_table_of(payload)
+                # read before writing: the stored table is the baseline this run
+                # is compared against, never the table this run just produced
+                prior, prior_name, prior_at, skipped = load_day_table(store_dir, corpus)
+                try:
+                    written = store_day_table(store_dir, corpus, current)
+                    payload["day_store"] = {
+                        "available": prior is not None,
+                        "name": prior_name,
+                        "taken_at": prior_at,
+                        "skipped": skipped,
+                        "rows": len(current["comparable"]),
+                        "stored_as": written["name"],
+                        "movement": day_movement(prior, current) if prior else None,
+                    }
+                except (OSError, ValueError) as exc:
+                    print(
+                        f"quotamirror: cannot use day store {store_dir}: {exc}",
+                        file=sys.stderr,
+                    )
+                    return 2
         payload = redact_home(payload)
         if args.json:
             print(json.dumps(payload, indent=2, sort_keys=True))
