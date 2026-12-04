@@ -2925,8 +2925,23 @@ def day_movement(prior, current):
         + sum(row["delta"] for row in restated)
         - sum(row["tokens"] for row in left)
     )
+    # A move needs two comparisons to subtract. With zero rows on either side
+    # the arithmetic still returns 0, but 0 there means "nothing was compared",
+    # not "nothing changed" - the same zero the rest of the tool refuses to
+    # print as a finding.
+    if not current_rows:
+        verdict = "no_rows_compared"
+    elif not prior_rows:
+        verdict = "no_prior_rows"
+    elif entered or left or restated:
+        verdict = "moved"
+    else:
+        verdict = "unchanged"
     return {
         "available": True,
+        "verdict": verdict,
+        "rows_before": len(prior_rows),
+        "rows_after": len(current_rows),
         "prior_comparable_cache_tokens": prior_total,
         "current_comparable_cache_tokens": current_total,
         "delta_tokens": delta,
@@ -2970,6 +2985,37 @@ def _day_store_lines(store):
     if not movement:
         return []
     taken = store.get("taken_at") or "unknown"
+    verdict = movement.get("verdict")
+    if verdict == "no_rows_compared":
+        lines = _wrap(
+            "  earlier day table : ",
+            f"taken {taken} -- this run compared no day at all, so there is no "
+            "bill to move",
+        )
+        lines.extend(
+            _wrap(
+                " " * 22,
+                f"the stored table holds {movement.get('rows_before', 0)} comparable "
+                "day(s) and this run 0; a run with no day in the comparison is not "
+                "evidence about any other run",
+            )
+        )
+        return lines
+    if verdict == "no_prior_rows":
+        lines = _wrap(
+            "  earlier day table : ",
+            f"taken {taken} -- the earlier table compared no day at all, so nothing "
+            "here can be called a change",
+        )
+        lines.extend(
+            _wrap(
+                " " * 22,
+                f"this run compares {movement.get('rows_after', 0)} day(s) worth "
+                f"{movement['current_comparable_cache_tokens']:,} tokens; a move "
+                "needs two comparisons",
+            )
+        )
+        return lines
     head = (
         f"taken {taken} -- comparable bill "
         f"{movement['current_comparable_cache_tokens']:,} vs "

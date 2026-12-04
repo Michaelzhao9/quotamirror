@@ -353,3 +353,69 @@ def test_two_cli_runs_say_what_moved_between_them(tmp_path, capsys):
     assert "1 entered carrying" in third
     assert "9,000,000" in third
     assert all(len(one) <= 80 for one in third.splitlines())
+
+
+def test_a_run_that_compared_no_day_has_no_move_to_report(tmp_path):
+    # A capped transcript read can leave the two windows disjoint: the
+    # arbitration then holds zero comparable days. Two such tables agree about
+    # nothing, and the tool used to print "moved +0 ... the two runs counted the
+    # same days the same way" over an empty comparison.
+    prior = table([])
+    current = table([])
+
+    movement = quotamirror.day_movement(prior, current)
+
+    assert movement["verdict"] == "no_rows_compared"
+    assert movement["rows_before"] == 0
+    assert movement["rows_after"] == 0
+
+    payload = audit(tmp_path, {"2026-05-01": 2_000_000})
+    payload["day_store"] = {
+        "available": True,
+        "taken_at": "2026-12-04T15:06:04Z",
+        "movement": movement,
+    }
+    text = quotamirror.render_nested(payload)
+
+    flat = " ".join(text.split())
+    assert "moved" not in text
+    assert "same days the same way" not in text
+    assert "this run compared no day at all" in flat
+    assert all(len(one) <= 80 for one in text.splitlines())
+
+
+def test_an_earlier_table_that_compared_nothing_does_not_make_this_run_a_move(tmp_path):
+    # The stored table was written by a capped run whose window did not
+    # intersect the receipt; calling the next run's rows "entered" would present
+    # a change of scope as a change in the corpus.
+    prior = table([])
+    current = table([("2026-05-01", 2_000_000, "record_sum")])
+
+    movement = quotamirror.day_movement(prior, current)
+
+    assert movement["verdict"] == "no_prior_rows"
+    assert movement["rows_before"] == 0
+    assert movement["rows_after"] == 1
+
+    payload = audit(tmp_path, {"2026-05-01": 2_000_000})
+    payload["day_store"] = {
+        "available": True,
+        "taken_at": "2026-12-04T15:06:04Z",
+        "movement": movement,
+    }
+    text = quotamirror.render_nested(payload)
+
+    flat = " ".join(text.split())
+    assert "entered" not in text
+    assert "moved" not in text
+    assert "the earlier table compared no day at all" in flat
+    assert all(len(one) <= 80 for one in text.splitlines())
+
+
+def test_a_real_comparison_still_reports_its_verdict():
+    prior = table([("2026-05-01", 2_000_000, "record_sum")])
+    same = table([("2026-05-01", 2_000_000, "record_sum")])
+    later = table([("2026-05-01", 2_000_000, "record_sum"), ("2026-05-02", 5, "neither")])
+
+    assert quotamirror.day_movement(prior, same)["verdict"] == "unchanged"
+    assert quotamirror.day_movement(prior, later)["verdict"] == "moved"
