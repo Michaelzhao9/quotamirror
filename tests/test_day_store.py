@@ -419,3 +419,114 @@ def test_a_real_comparison_still_reports_its_verdict():
 
     assert quotamirror.day_movement(prior, same)["verdict"] == "unchanged"
     assert quotamirror.day_movement(prior, later)["verdict"] == "moved"
+
+
+def test_a_moved_token_floor_is_named_instead_of_blaming_the_corpus(tmp_path):
+    # Real screen before this test: "25 day(s) left the comparison carrying
+    # 16,392,735,289 (25 below the token floor)" with no word that the floor
+    # itself moved 1,000,000 -> 3,000,000,000, so a rule change reads as a
+    # corpus shrink.
+    prior = table(
+        [
+            ("2026-05-01", 20_000_000, "record_sum"),
+            ("2026-05-02", 18_000_000_000, "neither"),
+        ]
+    )
+    current = table([("2026-05-01", 20_000_000, "record_sum")], below_floor=["2026-05-02"])
+    current["floor"] = 3_000_000_000
+
+    movement = quotamirror.day_movement(prior, current)
+
+    assert movement["floor_before"] == 1_000_000
+    assert movement["floor_after"] == 3_000_000_000
+    assert movement["floor_changed"] is True
+
+    payload = audit(tmp_path, {"2026-05-01": 20_000_000})
+    payload["day_store"] = {
+        "available": True,
+        "taken_at": "2026-12-04T15:10:08Z",
+        "movement": movement,
+    }
+    text = quotamirror.render_nested(payload)
+    flat = " ".join(text.split())
+
+    assert "1,000,000 then vs 3,000,000,000 now" in flat
+    assert "change of rule" in flat
+    assert all(len(one) <= 80 for one in text.splitlines())
+
+
+def test_two_tables_at_the_same_floor_and_tolerance_say_nothing_about_them():
+    prior = table([("2026-05-01", 2_000_000, "record_sum")])
+    current = table([("2026-05-01", 2_000_000, "record_sum")])
+
+    movement = quotamirror.day_movement(prior, current)
+
+    assert movement["floor_changed"] is False
+    assert movement["tolerance_changed"] is False
+    lines = quotamirror._day_store_lines(
+        {"available": True, "taken_at": "2026-12-04T15:10:08Z", "movement": movement}
+    )
+    flat = " ".join(" ".join(lines).split())
+    assert "token floor" not in flat
+    assert "tolerance" not in flat
+
+
+def test_an_earlier_table_without_a_floor_is_reported_as_unknown_not_equal():
+    prior = table([("2026-05-01", 2_000_000, "record_sum")])
+    prior.pop("floor")
+    current = table([("2026-05-01", 2_000_000, "record_sum")])
+
+    movement = quotamirror.day_movement(prior, current)
+
+    assert movement["floor_before"] is None
+    assert movement["floor_changed"] is None
+
+    lines = quotamirror._day_store_lines(
+        {"available": True, "taken_at": "2026-12-04T15:10:08Z", "movement": movement}
+    )
+    flat = " ".join(" ".join(lines).split())
+    assert "records no token floor" in flat
+    assert "cannot be told" in flat
+    assert all(len(one) <= 80 for one in lines)
+
+
+def test_a_wider_tolerance_is_named_as_the_rule_behind_a_restatement():
+    prior = table([("2026-05-01", 2_000_000, "record_sum")])
+    current = table([("2026-05-01", 2_100_000, "record_sum")])
+    current["tolerance"] = 0.05
+
+    movement = quotamirror.day_movement(prior, current)
+
+    assert movement["tolerance_changed"] is True
+    assert movement["tolerance_before"] == 0.02
+    assert movement["tolerance_after"] == 0.05
+
+    lines = quotamirror._day_store_lines(
+        {"available": True, "taken_at": "2026-12-04T15:10:08Z", "movement": movement}
+    )
+    flat = " ".join(" ".join(lines).split())
+    assert "2% then vs 5% now" in flat
+    assert all(len(one) <= 80 for one in lines)
+
+
+def test_a_rule_change_with_the_same_rows_does_not_say_the_runs_agreed():
+    # Identical rows under a different floor: the rows did not move, but the
+    # tables are not the same measurement, so "the two runs counted the same
+    # days the same way" would be the wrong summary.
+    prior = table([("2026-05-01", 2_000_000, "record_sum")])
+    current = table([("2026-05-01", 2_000_000, "record_sum")])
+    current["floor"] = 3_000_000
+
+    movement = quotamirror.day_movement(prior, current)
+
+    assert movement["verdict"] == "unchanged"
+    assert movement["floor_changed"] is True
+
+    lines = quotamirror._day_store_lines(
+        {"available": True, "taken_at": "2026-12-04T15:10:08Z", "movement": movement}
+    )
+    flat = " ".join(" ".join(lines).split())
+
+    assert "same days the same way" not in flat
+    assert "the rule named above is the only difference" in flat
+    assert all(len(one) <= 80 for one in lines)

@@ -2883,6 +2883,16 @@ def _now_state(date, table):
     return None
 
 
+def _rule_number(value, cast):
+    """A stored rule as a number, or None when the table did not record one."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        return cast(value)
+    except (TypeError, ValueError):
+        return None
+
+
 def day_movement(prior, current):
     """What changed between two day tables, in the terms that add up.
 
@@ -2925,6 +2935,24 @@ def day_movement(prior, current):
         + sum(row["delta"] for row in restated)
         - sum(row["tokens"] for row in left)
     )
+    # The two rules that decide what may enter the comparison. A day can arrive
+    # or leave because one of them moved, and then the corpus says nothing; the
+    # tables carry both, so the comparison has to read them rather than infer a
+    # corpus change from a row count.
+    floor_before = _rule_number(prior.get("floor"), int)
+    floor_after = _rule_number(current.get("floor"), int)
+    tolerance_before = _rule_number(prior.get("tolerance"), float)
+    tolerance_after = _rule_number(current.get("tolerance"), float)
+    floor_changed = (
+        None
+        if floor_before is None or floor_after is None
+        else floor_before != floor_after
+    )
+    tolerance_changed = (
+        None
+        if tolerance_before is None or tolerance_after is None
+        else tolerance_before != tolerance_after
+    )
     # A move needs two comparisons to subtract. With zero rows on either side
     # the arithmetic still returns 0, but 0 there means "nothing was compared",
     # not "nothing changed" - the same zero the rest of the tool refuses to
@@ -2949,11 +2977,64 @@ def day_movement(prior, current):
         "left": left,
         "restated": restated,
         "unchanged": len(set(prior_rows) & set(current_rows)) - len(restated),
+        "floor_before": floor_before,
+        "floor_after": floor_after,
+        "floor_changed": floor_changed,
+        "tolerance_before": tolerance_before,
+        "tolerance_after": tolerance_after,
+        "tolerance_changed": tolerance_changed,
         "reconciled": named == delta,
         "residual_tokens": delta - named,
         "inconsistent_prior": prior_rows_total != prior_total,
         "prior_residual_tokens": prior_total - prior_rows_total,
     }
+
+
+def _percent_text(value):
+    """A tolerance as the percentage the rest of the tool prints, without noise."""
+    if value is None:
+        return "unknown"
+    return f"{value * 100:g}%"
+
+
+def _rule_change_lines(movement):
+    """The floor and tolerance that decided what could be compared, when they moved.
+
+    A day can leave or enter the comparison because the rule moved rather than
+    because a token appeared or disappeared. The stored table carries both rules,
+    so the comparison says so instead of leaving the reader to infer a corpus
+    change from a row count.
+    """
+    lines = []
+    floor_before = movement.get("floor_before")
+    floor_after = movement.get("floor_after")
+    if movement.get("floor_changed") is True:
+        lines.extend(
+            _wrap(
+                "  token floor       : ",
+                f"{floor_before:,} then vs {floor_after:,} now -- a day under either "
+                "floor is left out, so a change here is a change of rule, not of the "
+                "corpus",
+            )
+        )
+    elif movement.get("floor_changed") is None and floor_after is not None:
+        lines.extend(
+            _wrap(
+                "  token floor       : ",
+                f"the earlier table records no token floor (this one {floor_after:,}), "
+                "so whether the floor moved cannot be told",
+            )
+        )
+    if movement.get("tolerance_changed") is True:
+        lines.extend(
+            _wrap(
+                "  tolerance         : ",
+                f"{_percent_text(movement.get('tolerance_before'))} then vs "
+                f"{_percent_text(movement.get('tolerance_after'))} now -- a day inside "
+                "the band is called matched, so a restatement can follow from the rule",
+            )
+        )
+    return lines
 
 
 def _day_store_lines(store):
@@ -3034,14 +3115,25 @@ def _day_store_lines(store):
                 "reported as inconsistent, so the move above is against its stated total",
             )
         )
+    rule_lines = _rule_change_lines(movement)
+    lines.extend(rule_lines)
     if not (movement["entered"] or movement["left"] or movement["restated"]):
-        lines.extend(
-            _wrap(
-                " " * 22,
-                "no day entered, left or changed, so the two runs counted the same days the "
-                "same way",
+        if rule_lines:
+            lines.extend(
+                _wrap(
+                    " " * 22,
+                    "no day entered, left or changed, so both tables hold the same rows: "
+                    "the rule named above is the only difference between them",
+                )
             )
-        )
+        else:
+            lines.extend(
+                _wrap(
+                    " " * 22,
+                    "no day entered, left or changed, so the two runs counted the same days the "
+                    "same way",
+                )
+            )
         return lines
     parts = []
     if movement["left"]:
@@ -3064,11 +3156,17 @@ def _day_store_lines(store):
             f"{sum(row['delta'] for row in movement['restated']):+,}"
         )
     lines.extend(_wrap(" " * 22, ", ".join(parts)))
-    closing = (
-        "the change is in what could be compared, not in how one set of days was counted"
-        if movement["left"] and not movement["restated"]
-        else "the same corpus counted differently, day by day"
-    )
+    if movement.get("floor_changed") or movement.get("tolerance_changed"):
+        closing = (
+            "the rule moved between the two tables, so a day can cross it without any "
+            "token appearing or disappearing"
+        )
+    elif movement["left"] and not movement["restated"]:
+        closing = (
+            "the change is in what could be compared, not in how one set of days was counted"
+        )
+    else:
+        closing = "the same corpus counted differently, day by day"
     lines.extend(_wrap(" " * 22, f" -- {closing}"))
     if not movement["reconciled"]:
         lines.extend(
