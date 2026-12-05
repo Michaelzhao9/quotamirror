@@ -3923,6 +3923,11 @@ def _comparability(left, right):
     }
 
 
+def _gap_figure(value):
+    """A signed token difference in words: the direction is carried, never a minus sign."""
+    return f"{abs(int(value)):,} token(s) {'more' if value > 0 else 'less'}"
+
+
 def _claude_window_pair(claude_days, cache_window, claude_transcripts):
     """Compare a cache-declared window with transcript-record timestamps.
 
@@ -3976,23 +3981,46 @@ def _claude_window_pair(claude_days, cache_window, claude_transcripts):
     tokens_only_transcript = sum(scan["day_totals"][day] for day in only_transcript)
     total = scan["tokens"]
     transcript_shared = sum(scan["day_totals"][day] for day in both)
+    # The scan carries two totals for these days: one count per message (the day
+    # table above) and every usage record. A residual that divides one of them
+    # without naming it cannot be checked against the day cross-check, which
+    # counts record-sum matches on the same screen.
+    record_shared = sum(
+        int((scan["days"].get(day) or {}).get("naive_tokens") or 0) for day in both
+    )
     cache_shared = sum(claude_days[day] for day in both)
     gap = transcript_shared - cache_shared
+    record_gap = record_shared - cache_shared
+    duplicates_shared = record_shared - transcript_shared
     if not both:
         residual_note = (
             "no day is held by both counters, so nothing can be said about a counting difference"
         )
-    elif gap == 0:
+    elif gap == 0 and record_gap == 0:
         residual_note = (
             f"on the {len(both)} day(s) both counters hold, the two agree exactly -- so the calendar "
             "difference is the whole difference; no counting difference has to be posited"
         )
     else:
-        residual_note = (
-            f"on the {len(both)} day(s) both counters hold, the transcript scan reads "
-            f"{abs(gap):,} token(s) {'more' if gap > 0 else 'less'} than the cache table -- a counting "
-            "difference, which aligning the calendar does not explain"
-        )
+        if duplicates_shared == 0:
+            # One figure: naming a second would print the same number twice.
+            residual_note = (
+                f"on the {len(both)} day(s) both counters hold, both of the scan's totals read "
+                f"{_gap_figure(gap)} than the cache table, because no message on these days was "
+                "written twice -- a counting difference, which aligning the calendar does not explain"
+            )
+        else:
+            record_clause = (
+                "its record sum agrees exactly with the cache table"
+                if record_gap == 0
+                else f"its record sum reads {_gap_figure(record_gap)}"
+            )
+            residual_note = (
+                f"on the {len(both)} day(s) both counters hold, its deduped day total reads "
+                f"{_gap_figure(gap)} than the cache table, while {record_clause} -- the two scan "
+                f"figures sit {abs(duplicates_shared):,} token(s) apart, which is every repeated "
+                "write -- a counting difference, which aligning the calendar does not explain"
+            )
     return {
         "available": True,
         "reason": None,
@@ -4012,8 +4040,11 @@ def _claude_window_pair(claude_days, cache_window, claude_transcripts):
         "residual": {
             "shared_days": len(both),
             "transcript_tokens": transcript_shared,
+            "record_sum_tokens": record_shared,
             "cache_tokens": cache_shared,
             "gap": gap,
+            "record_sum_gap": record_gap,
+            "duplicate_tokens_on_shared_days": duplicates_shared,
             "note": residual_note,
         },
     }
