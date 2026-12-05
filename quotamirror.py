@@ -7463,7 +7463,7 @@ _CHAIN_ORDER_NOTE = (
 )
 
 
-def _chain_side(row, index, label):
+def _chain_side(row, index, label, current=False):
     """One reading as the chain sees it: counts, digests, and whether it exists.
 
     Two vocabularies meet here for the same reason `_PRIOR_KEYS` exists: a saved
@@ -7482,6 +7482,7 @@ def _chain_side(row, index, label):
     return {
         "index": index,
         "label": label,
+        "current": current,
         "present": bool(row),
         "files": first("files_read", "files"),
         "bytes": first("bytes", "bytes_read"),
@@ -7989,7 +7990,9 @@ def reading_chain(priors, current):
         "contradiction_total": 0,
     }
     sides = [_chain_side(row, index + 1, str(index + 1)) for index, row in enumerate(priors)]
-    sides.append(_chain_side(current, len(priors) + 1, "this run"))
+    sides.append(
+        _chain_side(current, len(priors) + 1, str(len(priors) + 1), current=True)
+    )
     block["readings"] = sides
     block["names"] = _chain_names(sides)
     if len(priors) < 2:
@@ -8107,11 +8110,16 @@ def _chain_lines(chain, width=80):
     if not chain.get("available"):
         wrap("    chain        ", "not measured -- " + (chain.get("reason") or "no chain"))
         return lines
-    wrap(
-        "    chain        ",
-        f"{len(chain['readings'])} reading(s) walked oldest first, "
-        f"{len(chain['pairs'])} neighbouring pair(s)",
+    current_index = next(
+        (side["index"] for side in chain["readings"] if side.get("current")), None
     )
+    header = (
+        f"{len(chain['readings'])} reading(s) walked oldest first, "
+        f"{len(chain['pairs'])} neighbouring pair(s)"
+    )
+    if current_index is not None:
+        header += f" -- reading {current_index} is this run"
+    wrap("    chain        ", header)
     wrap("    order        ", chain["order_note"])
     for pair in chain["pairs"]:
         left = chain["readings"][pair["from"] - 1]["label"]

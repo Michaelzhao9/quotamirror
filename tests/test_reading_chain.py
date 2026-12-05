@@ -104,7 +104,8 @@ def test_a_chain_lists_one_pair_per_neighbour():
     assert len(chain["pairs"]) == 2
     assert [pair["from"] for pair in chain["pairs"]] == [1, 2]
     assert [pair["to"] for pair in chain["pairs"]] == [2, 3]
-    assert [row["label"] for row in chain["readings"]] == ["1", "2", "this run"]
+    assert [row["label"] for row in chain["readings"]] == ["1", "2", "3"]
+    assert [row["current"] for row in chain["readings"]] == [False, False, True]
 
 
 def test_a_chain_with_no_byte_moved_says_so_in_one_word():
@@ -219,7 +220,8 @@ def test_the_chain_reaches_the_text_output(tmp_path):
     screen = quotamirror.render_quiet(payload)
     lines = [line for line in screen.splitlines() if "chain" in line or "-> " in line]
     assert any("1 -> 2" in line for line in lines), screen
-    assert any("2 -> this run" in line for line in lines), screen
+    assert any("2 -> 3" in line for line in lines), screen
+    assert "reading 3 is this run" in screen
     assert "no_byte_moved" in screen
 
 

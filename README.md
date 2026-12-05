@@ -604,14 +604,23 @@ leave the same evidence. What it cannot say is when: no reading carries a timest
 order is the order handed in and every payload prints that sentence.
 
 ```
-    chain        3 reading(s) walked oldest first, 2 neighbouring pair(s)
+    chain         3 reading(s) walked oldest first, 2 neighbouring pair(s) --
+                  reading 3 is this run
     order         no reading stamps when it was taken, so the order below is the order
                   handed in (oldest first) and is the caller's claim, not a measured sequence
     1 -> 2  file_set_differs (files -20, bytes -52447423, records -2994)
-    2 -> this run  size_differs (files +0, bytes +143830, records +20)
+    2 -> 3  size_differs (files +0, bytes +143830, records +20)
     chain verdict bytes_moved -- at least one neighbouring pair holds different
                   bytes; 2 of 2 pair(s) moved bytes
 ```
+
+**One position, one label.** The reading taken now is numbered like every other reading — it is
+simply the last position — and the chain header says `reading 3 is this run`. The pair rows carry
+no second name for that side, so `2 -> 3` on a pair row and `on reading 3` on a name row are
+statements about the same reading; a five-reading screen that printed `4 -> this run` beside
+`absent on reading 5` asked a reader to decide which label to trust. The payload labels every
+reading by its position and stamps the current side with `current: true`, so a consumer that
+needs provenance reads a flag instead of matching a string.
 
 **A reading can be kept, so the next run has a prior without a file to save.** `--store DIR`
 writes this reading into `DIR` and, on a later run, uses the newest stored reading for the same
