@@ -5268,6 +5268,32 @@ def _neither_direction_clause(result):
     return f"; of the {count} day(s) matching neither, {joined}"
 
 
+def _all_both_phrase(result):
+    """Every comparable day sat inside both bands: no figure is ahead.
+
+    A receipt with no repeated writes has merged == record sum == cache on every
+    day, so the two transcript figures are the same number and no day can prefer
+    one. Saying "no comparable day matched either total" there is false; this
+    sentence states the agreement and the measured reason it cannot be split.
+    """
+    days = result["days_compared"]
+    band = round((result.get("tolerance") or 0) * 100)
+    reason = (
+        f"every one of {days} comparable day(s) matches both the record sum and the "
+        f"merged total within {band}%"
+    )
+    share = result.get("duplicate_share_max")
+    if share is not None:
+        reason += (
+            f", and the largest duplicate share on a comparable day is {_pct(share)} -- the "
+            f"two transcript figures are that close to the same number, so this corpus gives "
+            f"the day table no way to be told apart as either shape"
+        )
+    else:
+        reason += ", so this corpus gives the day table no way to be told apart as either shape"
+    return reason
+
+
 def crosscheck_days(cache_days, scan, min_tokens=1_000_000, tolerance=0.02):
     """Compare each cache day with merged-message and raw-record totals.
 
@@ -5476,11 +5502,24 @@ def crosscheck_days(cache_days, scan, min_tokens=1_000_000, tolerance=0.02):
         else:
             # Both sides matched nothing. Calling that a split would invent a tie
             # between two shapes when neither shape was supported by a single day.
-            result["verdict"] = "no_match"
-            result["reason"] = (
-                f"no comparable day matched either total ({neither_days} matching neither out of "
-                f"{len(rows)} compared), so neither shape is supported by a day"
-            )
+            # A day inside BOTH bands is not nothing, though: it matched both
+            # totals at once, and on a corpus with no repeated writes that is
+            # every day.
+            if both_days and not neither_days:
+                result["verdict"] = "both_totals_confirmed"
+                result["reason"] = _all_both_phrase(result)
+            elif both_days:
+                result["verdict"] = "no_single_total"
+                result["reason"] = (
+                    _bucket_split_phrase(result, "record sum", "merged total")
+                    + ", so no day puts one total ahead of the other"
+                )
+            else:
+                result["verdict"] = "no_match"
+                result["reason"] = (
+                    f"no comparable day matched either total ({neither_days} matching neither out of "
+                    f"{len(rows)} compared), so neither shape is supported by a day"
+                )
         result["reason"] += _neither_direction_clause(result)
     return result
 
