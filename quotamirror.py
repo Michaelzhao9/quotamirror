@@ -7024,6 +7024,23 @@ def _manifest_index(entries):
     return index
 
 
+def _rename_shape(size_from, size):
+    """Which way a head-paired rename moved, read off the two sizes.
+
+    The shared first 4 KiB proves the two names are one file. It says nothing
+    about the direction of the change, and `grown` was set for every pair this
+    pass made - so the screens called a same-size rewrite an append
+    (`47,821 -> 47,821 bytes`) and a truncation an append too
+    (`194,403 -> 186,403 bytes`). Both sizes sit in the row, so the word is read
+    from them instead of asserted.
+    """
+    if size > size_from:
+        return "appended"
+    if size < size_from:
+        return "shortened"
+    return "rewritten"
+
+
 def _pair_moves(added, removed, now_index, prior_index):
     """Pair a vanished name with a new one that is the same file.
 
@@ -7036,9 +7053,10 @@ def _pair_moves(added, removed, now_index, prior_index):
     A rename that also wrote bytes matches neither size nor whole-file hash.
     The manifest's head hash (first 4 KiB) is the axis that survives an append,
     so a second pass pairs what the first left over when exactly one name on
-    each side carries the same head. Those rows say `grown` and carry both
-    sizes; a file shorter than the prefix has head == its whole-file hash and
-    is therefore not paired this way - a limit, not a silent success.
+    each side carries the same head. Those rows carry `shape` (appended /
+    shortened / rewritten) and both sizes, with `grown` true only when the size
+    actually rose; a file shorter than the prefix has head == its whole-file
+    hash and is therefore not paired this way - a limit, not a silent success.
     """
 
     def content_of(name, index):
@@ -7094,18 +7112,23 @@ def _pair_moves(added, removed, now_index, prior_index):
             continue
         if len(new_names) == 1 and len(old_names) == 1:
             pairs = (new_names[0], old_names[0])
+            size_from = prior_index[pairs[1]]["size"]
+            size_now = now_index[pairs[0]]["size"]
+            shape = _rename_shape(size_from, size_now)
             moved.append(
                 {
                     "from": pairs[1],
                     "to": pairs[0],
-                    "size": now_index[pairs[0]]["size"],
-                    "size_from": prior_index[pairs[1]]["size"],
-                    "grown": True,
+                    "size": size_now,
+                    "size_from": size_from,
+                    "grown": shape == "appended",
+                    "shape": shape,
                 }
             )
             paired_added.add(pairs[0])
             paired_removed.add(pairs[1])
-            grown += 1
+            if shape == "appended":
+                grown += 1
         else:
             # A name already counted as ambiguous by the exact pass is not
             # counted again here: one file that cannot be paired is unpaired
@@ -7206,6 +7229,8 @@ def _name_changes(current, prior):
         "moved": [],
         "moved_total": 0,
         "moved_grown_total": 0,
+        "moved_shortened_total": 0,
+        "moved_rewritten_total": 0,
         "moved_ambiguous_total": 0,
     }
     now_manifest = (current or {}).get("manifest")
@@ -7284,6 +7309,12 @@ def _name_changes(current, prior):
     attribution["moved"] = moved[:ATTRIBUTION_LIMIT]
     attribution["moved_total"] = len(moved)
     attribution["moved_grown_total"] = grown
+    attribution["moved_shortened_total"] = sum(
+        1 for row in moved if row.get("shape") == "shortened"
+    )
+    attribution["moved_rewritten_total"] = sum(
+        1 for row in moved if row.get("shape") == "rewritten"
+    )
     attribution["moved_ambiguous_total"] = ambiguous
     attribution["mtime_only"] = mtime_only[:ATTRIBUTION_LIMIT]
     attribution["mtime_only_total"] = len(mtime_only)
@@ -7487,7 +7518,9 @@ _CHAIN_NAMES_LIMIT = (
     "names are relative to the transcript root; content is compared under a name that stayed "
     "(the manifest's 16-hex sha256) and between a name that left and one that entered when their "
     "bytes are identical and the match is one-to-one, or when their first 4 KiB match (a rename "
-    "that appended); a leave beside an enter that no axis pairs is reported with its own reason: "
+    "that appended, one that shortened, or one rewritten past the prefix - the direction is read "
+    "off the two sizes in the row); a leave beside an enter that no axis pairs is reported with "
+    "its own reason: "
     "a rewrite inside the first 4 KiB, or a side under the 4 KiB prefix, where the head hash is "
     "the whole file so any change to it is total"
 )
@@ -7593,16 +7626,20 @@ def _chain_renames(named, contents):
                         continue
                     unpaired["unnamed_counts"][key] += value
         for pair in moved:
-            renames.append(
-                {
-                    "from": pair["from"],
-                    "to": pair["to"],
-                    "step": later,
-                    "size": pair["size"],
-                    "size_before": pair["size_from"],
-                    "grown": bool(pair.get("grown")),
-                }
-            )
+            row = {
+                "from": pair["from"],
+                "to": pair["to"],
+                "step": later,
+                "size": pair["size"],
+                "size_before": pair["size_from"],
+                "grown": bool(pair.get("grown")),
+            }
+            # An identical rename has no direction to name: only a pair the
+            # head pass made carries a shape, and a row without one says so by
+            # holding no key rather than by holding a zero.
+            if pair.get("shape"):
+                row["shape"] = pair["shape"]
+            renames.append(row)
     return renames, ambiguous, unpaired
 
 
@@ -7705,6 +7742,8 @@ def _chain_names(sides):
         "content_unmeasured": 0,
         "renamed_total": 0,
         "renamed_grown_total": 0,
+        "renamed_shortened_total": 0,
+        "renamed_rewritten_total": 0,
         "renamed_ambiguous_total": 0,
         "unpaired_pairs": [],
         "unpaired_counts": {
@@ -7845,6 +7884,12 @@ def _chain_names(sides):
     block["renames"] = renames
     block["renamed_total"] = len(renames)
     block["renamed_grown_total"] = sum(1 for pair in renames if pair.get("grown"))
+    block["renamed_shortened_total"] = sum(
+        1 for pair in renames if pair.get("shape") == "shortened"
+    )
+    block["renamed_rewritten_total"] = sum(
+        1 for pair in renames if pair.get("shape") == "rewritten"
+    )
     block["renamed_ambiguous_total"] = ambiguous_renames
     block["unpaired_pairs"] = unpaired["pairs"]
     block["unpaired_counts"] = unpaired["counts"]
@@ -8114,10 +8159,22 @@ def _chain_lines(chain, width=80):
         wrap("    names        ", summary)
         if names.get("renamed_total"):
             for pair in names["renames"][: _CHAIN_NAME_ROWS]:
-                if pair.get("grown"):
+                shape = pair.get("shape")
+                if shape == "appended":
                     detail = (
                         f"same first 4 KiB, bytes grew {pair['size_before']:,} -> "
                         f"{pair['size']:,} -- one file renamed and appended to"
+                    )
+                elif shape == "shortened":
+                    detail = (
+                        f"same first 4 KiB, bytes fell {pair['size_before']:,} -> "
+                        f"{pair['size']:,} -- one file renamed and shortened"
+                    )
+                elif shape == "rewritten":
+                    detail = (
+                        f"same first 4 KiB, {pair['size']:,} bytes on both sides and "
+                        "different content -- one file renamed and rewritten past "
+                        "the prefix"
                     )
                 else:
                     detail = "same size and content hash -- the name that left and the one that entered are this one file"
@@ -8293,10 +8350,21 @@ def _compare_lines(block, width=80):
         total = attribution["moved_total"]
 
         def _move(row):
-            if row.get("grown"):
+            shape = row.get("shape")
+            if shape == "appended":
                 return (
                     f"{row['from']} -> {row['to']} (appended, "
                     f"{row['size_from']:,} -> {row['size']:,} bytes)"
+                )
+            if shape == "shortened":
+                return (
+                    f"{row['from']} -> {row['to']} (shortened, "
+                    f"{row['size_from']:,} -> {row['size']:,} bytes)"
+                )
+            if shape == "rewritten":
+                return (
+                    f"{row['from']} -> {row['to']} (rewritten past the 4 KiB "
+                    f"prefix, {row['size']:,} bytes on both sides)"
                 )
             return f"{row['from']} -> {row['to']}"
 
