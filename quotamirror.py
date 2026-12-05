@@ -7737,6 +7737,7 @@ def _chain_names(sides):
         "entered": 0,
         "left": 0,
         "blink": 0,
+        "visit": 0,
         "changed": 0,
         "edited": 0,
         "content_unmeasured": 0,
@@ -7836,7 +7837,10 @@ def _chain_names(sides):
         elif ordered[0] == first_index:
             state = "left"
         else:
-            state = "blink"
+            # Absent before its first sighting and after its last: seen only
+            # inside the chain. `blink` means gone *and back*, so a name that
+            # never came back is a different claim and counted apart.
+            state = "visit"
         by_step = hashes.get(name) or {}
         edited_at = []
         unmeasured = False
@@ -7857,8 +7861,9 @@ def _chain_names(sides):
                 "name": name,
                 "state": state,
                 "steps": ordered,
+                "absent": [index for index in indices if index not in steps],
                 "entered_at": ordered[0] if ordered[0] != first_index else None,
-                "left_at": left_at if state in {"left", "blink"} else None,
+                "left_at": left_at if state in {"left", "blink", "visit"} else None,
                 "edited_at": edited_at,
                 "content_unmeasured": unmeasured,
                 "renamed_to": None,
@@ -7871,7 +7876,10 @@ def _chain_names(sides):
     block["entered"] = sum(1 for row in rows if row["state"] == "entered")
     block["left"] = sum(1 for row in rows if row["state"] == "left")
     block["blink"] = sum(1 for row in rows if row["state"] == "blink")
-    block["changed"] = block["entered"] + block["left"] + block["blink"]
+    block["visit"] = sum(1 for row in rows if row["state"] == "visit")
+    block["changed"] = (
+        block["entered"] + block["left"] + block["blink"] + block["visit"]
+    )
     block["edited"] = sum(1 for row in rows if row["edited_at"])
     block["content_unmeasured"] = sum(1 for row in rows if row["content_unmeasured"])
     renames, ambiguous_renames, unpaired = _chain_renames(named, contents)
@@ -8152,6 +8160,8 @@ def _chain_lines(chain, width=80):
             f"{names['throughout']} in every reading, {names['entered']} entered, "
             f"{names['left']} left, {names['blink']} blinked"
         )
+        if names.get("visit"):
+            summary += f", {names['visit']} seen only inside the chain"
         if names.get("edited"):
             summary += f", {names['edited']} edited in place"
         if names.get("content_unmeasured"):
@@ -8246,16 +8256,20 @@ def _chain_lines(chain, width=80):
                 )
                 if item.get("renamed_to"):
                     text += f", so this file is now named {_fit_name(item['renamed_to'])}"
-            elif item["state"] == "blink":
-                lost = [
-                    index
-                    for index in range(item["steps"][0], item["steps"][-1] + 1)
-                    if index not in item["steps"]
-                ]
-                text = (
-                    f"{shown} -- on reading(s) {', '.join(str(i) for i in item['steps'])}, "
-                    f"absent on {', '.join(str(i) for i in lost)}"
-                )
+            elif item["state"] in {"blink", "visit"}:
+                # Name every position the name was missing from, not only the
+                # holes between its first and last sighting: a name absent at
+                # the ends was printing `absent on ` with nothing after it.
+                absent = item.get("absent") or []
+                seen = ", ".join(str(i) for i in item["steps"])
+                if absents_text := ", ".join(str(i) for i in absent):
+                    lead = "on" if item["state"] == "blink" else "only on"
+                    text = (
+                        f"{shown} -- {lead} reading(s) {seen}, "
+                        f"absent on {absents_text}"
+                    )
+                else:
+                    text = f"{shown} -- on reading(s) {seen}"
             else:
                 # The name held and only its bytes moved, so the step is the
                 # whole statement: saying "in every reading" alone would be an
