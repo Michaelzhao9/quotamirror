@@ -160,8 +160,10 @@ def test_the_row_states_the_token_factor_of_the_days_it_divides(tmp_path):
     row = payload["arbitration"]["per_message"]
     assert row["ratio_tokens"] == 1.0
     text = quotamirror.render_quiet(payload)
-    assert "token factor on these days 1.00x" in text
-    assert "(1 of 2 deciding day(s) divide)" in text
+    flat = " ".join(text.split())
+    assert "1 of 2 deciding day(s) divide" in flat
+    assert "the factor above covers all of them" in flat
+    assert "together 1.00x" in flat
 
 
 def test_a_receipt_that_states_no_message_count_prints_no_rate(tmp_path):
@@ -187,13 +189,37 @@ def test_the_row_prints_both_counts_and_their_own_rates(tmp_path):
         min_tokens=0,
     )
     text = quotamirror.render_quiet(payload)
+    flat = " ".join(text.split())
     assert "\n    per message" in text
-    assert "40 receipt vs 20 transcript message(s)" in text
-    assert "2.00x more messages" in text
-    assert "1.00x tokens each" in text
-    assert "in how many messages each side counts" in text
+    assert "40 receipt vs 20 transcript message(s)" in flat
+    assert "2.000x more messages" in flat
+    assert "1.000x tokens each" in flat
+    assert "in how many messages each side counts" in flat
     wide = [line for line in text.splitlines() if len(line) > 80]
     assert wide == []
+
+
+def test_the_two_printed_factors_multiply_out_to_the_printed_factor(tmp_path):
+    # The row sits directly under `receipt / deduped 2.00x`. Two 2-decimal
+    # factors can multiply to a third decimal that is not the factor above
+    # (11.44 x 0.79 reads as 9.04x against a printed 8.99x), which is the
+    # adjacent-figures-disagree defect this screen keeps fixing. Three decimals
+    # and the product printed from unrounded values keep the arithmetic
+    # checkable on screen.
+    scan = scan_of(tmp_path, messages_of(20))
+    payload = quotamirror.quiet_days(
+        cache_with_messages([("2026-05-04", {"claude-test": 4_000}, 40)]),
+        scan,
+        min_tokens=0,
+    )
+    text = quotamirror.render_quiet(payload)
+    flat = " ".join(text.split())
+    assert "per message" in flat
+    assert "2.000x more messages" in flat
+    assert "1.000x tokens each" in flat
+    assert "together 2.00x" in flat
+    ratio_line = next(line for line in text.splitlines() if "receipt / deduped" in line)
+    assert ratio_line.strip().endswith("2.00x")
 
 
 def test_the_day_table_counts_distinct_messages_not_writes(tmp_path):

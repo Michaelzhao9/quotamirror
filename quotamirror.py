@@ -8806,6 +8806,7 @@ def _per_message_axis(days, billed_days, billed_messages, transcript_days, scan,
         "transcript_messages": 0,
         "ratio_messages": None,
         "ratio_tokens": None,
+        "ratio_together": None,
         "ratio_tokens_per_message": None,
         "receipt_tokens_per_message": None,
         "transcript_tokens_per_message": None,
@@ -8862,6 +8863,9 @@ def _per_message_axis(days, billed_days, billed_messages, transcript_days, scan,
         / (block["transcript_tokens"] / block["transcript_messages"]),
         4,
     )
+    # The product of the two factors IS the token factor on these days; printed
+    # from the unrounded value so the three figures on the row multiply out.
+    block["ratio_together"] = round(block["ratio_tokens"], 2)
     counts_differ = abs(block["ratio_messages"] - 1) > tol
     sizes_differ = abs(block["ratio_tokens_per_message"] - 1) > tol
     if counts_differ and not sizes_differ:
@@ -8890,8 +8894,9 @@ def _per_message_line(block):
         f"{block['transcript_messages']:,} transcript message(s) | "
         f"{block['receipt_tokens_per_message']:,.1f} vs "
         f"{block['transcript_tokens_per_message']:,.1f} token(s) each | "
-        f"{block['ratio_messages']:.2f}x more messages, "
-        f"{block['ratio_tokens_per_message']:.2f}x tokens each -- {verdict}"
+        f"{block['ratio_messages']:.3f}x more messages, "
+        f"{block['ratio_tokens_per_message']:.3f}x tokens each, "
+        f"together {block['ratio_together']:.2f}x -- {verdict}"
     )
     parts = [head]
     leftovers = []
@@ -8906,8 +8911,8 @@ def _per_message_line(block):
     if leftovers:
         parts.append(
             f"    left out of both sides: {'; '.join(leftovers)} "
-            f"| token factor on these days {block['ratio_tokens']:.2f}x "
-            f"({block['days_decomposed']} of {block['days_deciding']} deciding day(s) divide)"
+            f"({block['days_decomposed']} of {block['days_deciding']} deciding day(s) divide; "
+            "the factor above covers all of them)"
         )
     return parts
 

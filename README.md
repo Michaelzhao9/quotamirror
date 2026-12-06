@@ -282,7 +282,7 @@ number the receipt in hand carries, so the row says whose number it is:
     transcripts as written  2,800,000  (every usage record)
     transcripts deduped     1,260,000  (one message counted once)
     receipt / as written 1.46x | receipt / deduped 3.24x
-    per message  2,040 receipt vs 900 transcript message(s) | 2,000.0 vs 1,400.0 token(s) each | 2.27x more messages, 1.43x tokens each -- the gap is in both, and neither factor alone accounts for it
+    per message  2,040 receipt vs 900 transcript message(s) | 2,000.0 vs 1,400.0 token(s) each | 2.267x more messages, 1.429x tokens each, together 3.24x -- the gap is in both, and neither factor alone accounts for it
     evidence     14 of 24 day(s) match the record sum exactly, and on those the ratio is 1.00x | the 10 short day(s) carry the gap; the amount they are short by is the missing amount the witness line counts
     per day      against the deduped figure: 0 of 24 day(s) agree with their own pair (tolerance 2%) | 24 receipt-heavy, 0 transcript-heavy | widest 4.20x (2026-09-03), narrowest 2.10x (2026-08-21) -- no_agreement
     by model     against the deduped figure: 0 of 3 model(s) agree | 3 receipt-heavy, 0 transcript-heavy | ratio 3.00x..8.00x | largest gap claude-alpha (71% of the excess) -- every_model_receipt_heavy
@@ -352,7 +352,9 @@ can come from one store counting more messages, from each message carrying more 
 both, and the factor alone cannot say which. The `per message` row divides each side's tokens by
 its own message count — the receipt's stated `messageCount` for the same days, the scan's distinct
 `message.id`s booked on them — and prints both counts, both rates and the two factors they
-multiply out to. The verdict is `message_count`, `message_size`, `both` or `both_match` against the
+multiply out to — three decimals each, with their product printed from the unrounded value, so the
+two numbers on the row multiply out to the factor printed above it instead of to a neighbouring
+one. The verdict is `message_count`, `message_size`, `both` or `both_match` against the
 same `--tolerance`. A day votes only when the receipt states a positive count for it *and* the
 scan can count its messages; the days left out are named on a second line with the token factor
 computed over the days that did divide, so the factor printed above is never carried down to a
