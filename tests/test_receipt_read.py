@@ -22,13 +22,18 @@ def _path(tmp_path, name="stats-cache.json"):
     return tmp_path / name
 
 
+def _flat(capsys):
+    """Refusals are folded to 80 columns now, so the facts are read across lines."""
+    return " ".join(capsys.readouterr().err.split())
+
+
 def test_empty_receipt_is_one_sentence_with_the_file_and_the_byte_count(tmp_path, capsys):
     path = _path(tmp_path)
     path.write_bytes(b"")
 
     code = quotamirror.main(["scan", "--path", str(path)])
 
-    err = capsys.readouterr().err
+    err = _flat(capsys)
     assert code == 2, err
     assert f"{path} is empty (0 bytes" in err
     assert "Expecting value" not in err
@@ -42,7 +47,7 @@ def test_truncated_receipt_says_not_valid_json_and_where_it_stopped(tmp_path, ca
 
     code = quotamirror.main(["units", "--path", str(path)])
 
-    err = capsys.readouterr().err
+    err = _flat(capsys)
     assert code == 2, err
     assert f"{path} is not valid JSON" in err
     assert "line 1" in err
@@ -56,7 +61,7 @@ def test_non_utf8_receipt_names_the_byte_instead_of_the_codec(tmp_path, capsys):
 
     code = quotamirror.main(["drift", "--path", str(path), "--no-record"])
 
-    err = capsys.readouterr().err
+    err = _flat(capsys)
     assert code == 2, err
     assert f"{path} is not UTF-8 text" in err
     assert "0xff" in err or "xff" in err
@@ -70,7 +75,7 @@ def test_whitespace_only_receipt_is_empty_not_zero_models(tmp_path, capsys):
 
     code = quotamirror.main(["revise", "--path", str(path), "--no-record"])
 
-    err = capsys.readouterr().err
+    err = _flat(capsys)
     assert code == 2, err
     assert f"{path} is empty ({len(raw)} bytes" in err
     assert "0 model" not in err

@@ -11670,6 +11670,36 @@ def _receipt(lines, width=80):
     return "\n".join(_fit(lines, width)) + "\n"
 
 
+def _refuse(message, width=80):
+    """A refusal leaves through here for the same reason a receipt does.
+
+    Every screen is folded to 80 columns, but the refusals were not: a store
+    path holding East Asian characters, or a sentence hand-wrapped to the wrong
+    width, printed a line the reader had to scroll sideways to finish -- and a
+    refusal nobody finishes reading is a refusal nobody follows. The text is
+    refolded, never reworded: the same words in the same order, so a message
+    that already fits prints byte-identically to before.
+    """
+    text = " ".join(str(message).split())
+    prefix = "quotamirror: "
+    hanging = " " * len(prefix)
+    words = text.split()
+    rows = [prefix + words[0]] if words else [prefix.rstrip()]
+    for word in words[1:]:
+        candidate = f"{rows[-1]} {word}"
+        if _display_width(candidate) <= width:
+            rows[-1] = candidate
+        else:
+            rows.append(hanging + word)
+    for row in rows:
+        # A path is one word: splitting it would print something that is not the
+        # path. When the token alone fills the screen the indent hangs under
+        # nothing, so the only over-wide line is the token itself.
+        if _display_width(row) > width and _display_width(row.strip()) > width - len(hanging):
+            row = row.strip()
+        print(row, file=sys.stderr)
+
+
 def render_capture(payload):
     lines = ["CAPTURE - was a day with no transcript captured or never written?", ""]
     if not payload.get("available"):
@@ -12370,30 +12400,27 @@ def main(argv=None):
         try:
             _floor(args.min_tokens, args.tolerance)
         except ValueError as exc:
-            print(f"quotamirror: {exc}", file=sys.stderr)
+            _refuse(f"{exc}")
             return 2
 
     max_files = getattr(args, "max_files", None)
     if max_files is not None and max_files < 1:
-        print(
-            f"quotamirror: --max-files must be at least 1, got {max_files}",
-            file=sys.stderr,
-        )
+        _refuse(f"--max-files must be at least 1, got {max_files}")
         return 2
 
     if args.command == "recent":
         root = Path(args.path)
         if not root.exists():
-            print(f"quotamirror: no transcripts at {root}", file=sys.stderr)
+            _refuse(f"no transcripts at {root}")
             return 2
         if args.days < 1:
-            print("quotamirror: --days must be at least 1", file=sys.stderr)
+            _refuse("--days must be at least 1")
             return 2
         if args.until is not None:
             try:
                 date.fromisoformat(args.until)
             except ValueError:
-                print(f"quotamirror: --until must be YYYY-MM-DD, got {args.until!r}", file=sys.stderr)
+                _refuse(f"--until must be YYYY-MM-DD, got {args.until!r}")
                 return 2
         payload = recent_window(root, days=args.days, until=args.until, max_files=args.max_files)
         payload["source"] = str(root)
@@ -12408,14 +12435,14 @@ def main(argv=None):
         try:
             cache = load_cache(args.path)
         except OSError as exc:
-            print(f"quotamirror: cannot read {args.path}: {exc.strerror or exc}", file=sys.stderr)
+            _refuse(f"cannot read {args.path}: {exc.strerror or exc}")
             return 2
         except (json.JSONDecodeError, ValueError) as exc:
-            print(f"quotamirror: {exc}", file=sys.stderr)
+            _refuse(f"{exc}")
             return 2
         root = Path(args.transcripts)
         if not root.exists():
-            print(f"quotamirror: no transcripts at {root}", file=sys.stderr)
+            _refuse(f"no transcripts at {root}")
             return 2
         priors = []
         store_dir = None
@@ -12426,16 +12453,12 @@ def main(argv=None):
         if args.store:
             store_dir = Path(args.store)
             if store_dir.is_symlink():
-                print(
-                    f"quotamirror: refusing symlink reading store: {store_dir}",
-                    file=sys.stderr,
-                )
+                _refuse(f"refusing symlink reading store: {store_dir}")
                 return 2
             if not args.manifest:
-                print(
-                    "quotamirror: --store needs --manifest: a stored reading that cannot name "
-                    "a file cannot be chained",
-                    file=sys.stderr,
+                _refuse(
+                    "--store needs --manifest: a stored reading that cannot name "
+                    "a file cannot be chained"
                 )
                 return 2
             corpus = store_corpus_key(root)
@@ -12461,7 +12484,7 @@ def main(argv=None):
             try:
                 priors.append(read_prior_reading(supplied))
             except ValueError as exc:
-                print(f"quotamirror: {exc}", file=sys.stderr)
+                _refuse(f"{exc}")
                 return 2
         prior = priors[-1] if priors else None
         payload = quiet_days(
@@ -12488,7 +12511,7 @@ def main(argv=None):
             try:
                 written = store_reading(store_dir, corpus, payload)
             except (OSError, ValueError) as exc:
-                print(f"quotamirror: cannot store this reading: {exc}", file=sys.stderr)
+                _refuse(f"cannot store this reading: {exc}")
                 return 2
             payload["reading_store"] = {
                 "available": True,
@@ -12535,17 +12558,17 @@ def main(argv=None):
     if args.command == "nested":
         root = Path(args.path)
         if not root.exists():
-            print(f"quotamirror: no transcripts at {root}", file=sys.stderr)
+            _refuse(f"no transcripts at {root}")
             return 2
         cache = None
         if args.cache:
             try:
                 cache = load_cache(args.cache)
             except OSError as exc:
-                print(f"quotamirror: cannot read {args.cache}: {exc.strerror or exc}", file=sys.stderr)
+                _refuse(f"cannot read {args.cache}: {exc.strerror or exc}")
                 return 2
             except (json.JSONDecodeError, ValueError) as exc:
-                print(f"quotamirror: {exc}", file=sys.stderr)
+                _refuse(f"{exc}")
                 return 2
         payload = nested_audit(
             root, max_files=args.max_files, cache=cache,
@@ -12581,10 +12604,7 @@ def main(argv=None):
                         "movement": day_movement(prior, current) if prior else None,
                     }
                 except (OSError, ValueError) as exc:
-                    print(
-                        f"quotamirror: cannot use day store {store_dir}: {exc}",
-                        file=sys.stderr,
-                    )
+                    _refuse(f"cannot use day store {store_dir}: {exc}")
                     return 2
         payload = redact_home(payload)
         if args.json:
@@ -12597,17 +12617,17 @@ def main(argv=None):
         try:
             cache = load_cache(args.path)
         except OSError as exc:
-            print(f"quotamirror: cannot read {args.path}: {exc.strerror or exc}", file=sys.stderr)
+            _refuse(f"cannot read {args.path}: {exc.strerror or exc}")
             return 2
         except (json.JSONDecodeError, ValueError) as exc:
-            print(f"quotamirror: {exc}", file=sys.stderr)
+            _refuse(f"{exc}")
             return 2
         root = Path(args.codex)
         if not root.is_dir():
-            print(f"quotamirror: no rollouts at {root}", file=sys.stderr)
+            _refuse(f"no rollouts at {root}")
             return 2
         if args.claude_transcripts and not Path(args.claude_transcripts).exists():
-            print(f"quotamirror: no transcripts at {args.claude_transcripts}", file=sys.stderr)
+            _refuse(f"no transcripts at {args.claude_transcripts}")
             return 2
         payload = compare_harnesses(
             root,
@@ -12636,10 +12656,10 @@ def main(argv=None):
         try:
             cache = load_cache(cache_path)
         except OSError as exc:
-            print(f"quotamirror: cannot read {cache_path}: {exc.strerror or exc}", file=sys.stderr)
+            _refuse(f"cannot read {cache_path}: {exc.strerror or exc}")
             return 2
         except (json.JSONDecodeError, ValueError) as exc:
-            print(f"quotamirror: {exc}", file=sys.stderr)
+            _refuse(f"{exc}")
             return 2
         store_path = Path(args.store)
         try:
@@ -12650,7 +12670,7 @@ def main(argv=None):
             if not args.no_record:
                 record_reading(store_path, cache_path, cache)
         except (OSError, ValueError) as exc:
-            print(f"quotamirror: cannot use store {store_path}: {exc}", file=sys.stderr)
+            _refuse(f"cannot use store {store_path}: {exc}")
             return 2
         payload = redact_home(payload)
         if args.json:
@@ -12664,10 +12684,10 @@ def main(argv=None):
         try:
             cache = load_cache(cache_path)
         except OSError as exc:
-            print(f"quotamirror: cannot read {cache_path}: {exc.strerror or exc}", file=sys.stderr)
+            _refuse(f"cannot read {cache_path}: {exc.strerror or exc}")
             return 2
         except (json.JSONDecodeError, ValueError) as exc:
-            print(f"quotamirror: {exc}", file=sys.stderr)
+            _refuse(f"{exc}")
             return 2
         store_path = Path(args.store)
         try:
@@ -12678,7 +12698,7 @@ def main(argv=None):
             if not args.no_record:
                 record_shape(store_path, cache_path, cache)
         except (OSError, ValueError) as exc:
-            print(f"quotamirror: cannot use store {store_path}: {exc}", file=sys.stderr)
+            _refuse(f"cannot use store {store_path}: {exc}")
             return 2
         payload = redact_home(payload)
         if args.json:
@@ -12691,7 +12711,7 @@ def main(argv=None):
     if args.command == "loop":
         root = Path(args.path)
         if not root.exists():
-            print(f"quotamirror: no transcripts at {root}", file=sys.stderr)
+            _refuse(f"no transcripts at {root}")
             return 2
         payload = loop_audit(root, max_files=args.max_files)
         payload["source"] = str(root)
@@ -12706,10 +12726,10 @@ def main(argv=None):
         try:
             cache = load_cache(args.path)
         except OSError as exc:
-            print(f"quotamirror: cannot read {args.path}: {exc.strerror or exc}", file=sys.stderr)
+            _refuse(f"cannot read {args.path}: {exc.strerror or exc}")
             return 2
         except (json.JSONDecodeError, ValueError) as exc:
-            print(f"quotamirror: {exc}", file=sys.stderr)
+            _refuse(f"{exc}")
             return 2
         payload = audit_units(cache)
         payload["source"] = args.path
@@ -12729,10 +12749,10 @@ def main(argv=None):
         try:
             cache = load_cache(args.path)
         except OSError as exc:
-            print(f"quotamirror: cannot read {args.path}: {exc.strerror or exc}", file=sys.stderr)
+            _refuse(f"cannot read {args.path}: {exc.strerror or exc}")
             return 2
         except (json.JSONDecodeError, ValueError) as exc:
-            print(f"quotamirror: {exc}", file=sys.stderr)
+            _refuse(f"{exc}")
             return 2
         projects = Path(args.projects).expanduser()
         history = Path(args.history).expanduser()
@@ -12749,19 +12769,16 @@ def main(argv=None):
         try:
             date.fromisoformat(args.today)
         except ValueError:
-            print(
-                f"quotamirror: --today must be YYYY-MM-DD, got {args.today!r}",
-                file=sys.stderr,
-            )
+            _refuse(f"--today must be YYYY-MM-DD, got {args.today!r}")
             return 2
 
     try:
         cache = load_cache(args.path)
     except OSError as exc:
-        print(f"quotamirror: cannot read {args.path}: {exc.strerror or exc}", file=sys.stderr)
+        _refuse(f"cannot read {args.path}: {exc.strerror or exc}")
         return 2
     except (json.JSONDecodeError, ValueError) as exc:
-        print(f"quotamirror: {exc}", file=sys.stderr)
+        _refuse(f"{exc}")
         return 2
 
     payload = summarize(cache, today=args.today)
