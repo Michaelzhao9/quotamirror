@@ -4953,6 +4953,7 @@ def scan_usage(root, max_files=None, manifest=False):
             {
                 "total_tokens": 0,
                 "records": 0,
+                "messages": 0,
                 "naive_tokens": 0,
                 "by_bucket": {bucket: 0 for bucket in CLAUDE_TOKEN_BUCKETS},
                 "by_model": {},
@@ -4960,6 +4961,10 @@ def scan_usage(root, max_files=None, manifest=False):
         )
         record_day["total_tokens"] += entry_total
         record_day["records"] += entry["records"]
+        # One message id booked once, on the day its earliest record carries:
+        # the denominator a per-message rate needs, which `records` (every
+        # streamed write) would inflate.
+        record_day["messages"] += 1
         record_day["naive_tokens"] += entry["naive_tokens"]
         for bucket in CLAUDE_TOKEN_BUCKETS:
             record_day["by_bucket"][bucket] += entry["tokens"][bucket]
@@ -8773,6 +8778,140 @@ def _evidence_line(block):
     return head + tail
 
 
+def _per_message_axis(days, billed_days, billed_messages, transcript_days, scan, tol):
+    """Which side of the meter check's factor is a count and which is a size?
+
+    The meter check prints receipt / deduped. Two totals that differ by a factor
+    can differ because one store counts more messages, because each message
+    carries more tokens, or both - and the factor alone cannot say which. Both
+    stores state a message count, so each side's tokens are divided by its own
+    count and the two rates are printed beside the factors they multiply out to.
+
+    A day only votes when the receipt states a positive message count for it AND
+    the scan can count its distinct messages. A day missing either denominator is
+    left out of both sides and counted, because dividing the whole bill by the
+    counted days' messages would invent a rate nobody wrote.
+    """
+    by_day = (scan or {}).get("days") or {}
+    block = {
+        "available": False,
+        "verdict": "not_measured",
+        "days_decomposed": 0,
+        "days_deciding": len(days),
+        "days_without_message_count": 0,
+        "days_uncounted_by_transcripts": 0,
+        "receipt_tokens": 0,
+        "transcript_tokens": 0,
+        "receipt_messages": 0,
+        "transcript_messages": 0,
+        "ratio_messages": None,
+        "ratio_tokens": None,
+        "ratio_tokens_per_message": None,
+        "receipt_tokens_per_message": None,
+        "transcript_tokens_per_message": None,
+        "tolerance": tol,
+        "reason": None,
+    }
+    for day in days:
+        count = int((billed_messages or {}).get(day) or 0)
+        if count <= 0:
+            # "no count stated" and "counted none" both arrive as 0 here; either
+            # way the day cannot supply a denominator.
+            block["days_without_message_count"] += 1
+            continue
+        entry = by_day.get(day)
+        if not isinstance(entry, dict):
+            entry = by_day.get(str(day))
+        corpus_messages = entry.get("messages") if isinstance(entry, dict) else None
+        if (
+            isinstance(corpus_messages, bool)
+            or not isinstance(corpus_messages, int)
+            or corpus_messages <= 0
+        ):
+            block["days_uncounted_by_transcripts"] += 1
+            continue
+        block["days_decomposed"] += 1
+        block["receipt_tokens"] += int((billed_days or {}).get(day) or 0)
+        block["transcript_tokens"] += int((transcript_days or {}).get(day) or 0)
+        block["receipt_messages"] += count
+        block["transcript_messages"] += corpus_messages
+    if not block["days_decomposed"]:
+        block["reason"] = (
+            "no day both states a positive message count and holds a countable message "
+            "in the transcripts, so the factor cannot be split"
+        )
+        return block
+    if not block["receipt_tokens"] or not block["transcript_tokens"]:
+        block["reason"] = "one side of the division is zero, so no rate is printed"
+        return block
+    block["available"] = True
+    block["receipt_tokens_per_message"] = round(
+        block["receipt_tokens"] / block["receipt_messages"], 1
+    )
+    block["transcript_tokens_per_message"] = round(
+        block["transcript_tokens"] / block["transcript_messages"], 1
+    )
+    block["ratio_messages"] = round(
+        block["receipt_messages"] / block["transcript_messages"], 4
+    )
+    block["ratio_tokens"] = round(
+        block["receipt_tokens"] / block["transcript_tokens"], 4
+    )
+    block["ratio_tokens_per_message"] = round(
+        (block["receipt_tokens"] / block["receipt_messages"])
+        / (block["transcript_tokens"] / block["transcript_messages"]),
+        4,
+    )
+    counts_differ = abs(block["ratio_messages"] - 1) > tol
+    sizes_differ = abs(block["ratio_tokens_per_message"] - 1) > tol
+    if counts_differ and not sizes_differ:
+        block["verdict"] = "message_count"
+    elif sizes_differ and not counts_differ:
+        block["verdict"] = "message_size"
+    elif counts_differ and sizes_differ:
+        block["verdict"] = "both"
+    else:
+        block["verdict"] = "both_match"
+    return block
+
+
+def _per_message_line(block):
+    """One screen row for the per-message split, or nothing when unmeasured."""
+    if not block or not block.get("available"):
+        return None
+    verdict = {
+        "message_count": "the gap is in how many messages each side counts",
+        "message_size": "the gap is in how many token(s) each message carries",
+        "both": "the gap is in both, and neither factor alone accounts for it",
+        "both_match": "the counts and the sizes agree, so the totals agree too",
+    }.get(block["verdict"], "the two factors leave part of the gap unexplained")
+    head = (
+        f"    per message  {block['receipt_messages']:,} receipt vs "
+        f"{block['transcript_messages']:,} transcript message(s) | "
+        f"{block['receipt_tokens_per_message']:,.1f} vs "
+        f"{block['transcript_tokens_per_message']:,.1f} token(s) each | "
+        f"{block['ratio_messages']:.2f}x more messages, "
+        f"{block['ratio_tokens_per_message']:.2f}x tokens each -- {verdict}"
+    )
+    parts = [head]
+    leftovers = []
+    if block["days_without_message_count"]:
+        leftovers.append(
+            f"{block['days_without_message_count']} day(s) state no message count"
+        )
+    if block["days_uncounted_by_transcripts"]:
+        leftovers.append(
+            f"{block['days_uncounted_by_transcripts']} day(s) hold no countable message"
+        )
+    if leftovers:
+        parts.append(
+            f"    left out of both sides: {'; '.join(leftovers)} "
+            f"| token factor on these days {block['ratio_tokens']:.2f}x "
+            f"({block['days_decomposed']} of {block['days_deciding']} deciding day(s) divide)"
+        )
+    return parts
+
+
 def _quiet_meter_check(
     billed_days,
     transcript_days,
@@ -8819,6 +8958,11 @@ def _quiet_meter_check(
         "transcript_record_sum": None,
         "ratio_deduped": None,
         "ratio_record_sum": None,
+        "per_message": {
+            "available": False,
+            "verdict": "not_measured",
+            "reason": "the meter check did not reach a day both meters state",
+        },
         "per_day_verdict": "not_measured",
         "per_day_basis": None,
         "days_matching_individually": None,
@@ -8915,6 +9059,9 @@ def _quiet_meter_check(
         block["ratio_deduped"] = round(receipt / deduped, 4)
     if written:
         block["ratio_record_sum"] = round(receipt / written, 4)
+    block["per_message"] = _per_message_axis(
+        deciding, billed_days, billed_messages or {}, transcript_days, scan, tol
+    )
     block["evidence"] = _evidence_split(
         witness_rows, deciding, billed_days, transcript_written, block["witness"]
     )
@@ -9901,6 +10048,10 @@ def render_quiet(payload):
             ratios.append(f"receipt / deduped {block['ratio_deduped']:.2f}x")
         if ratios:
             lines.append("    " + " | ".join(ratios))
+        # A factor between two totals does not say whether one side counts more
+        # messages or larger ones; the split is printed under the factor it
+        # multiplies out to.
+        lines.extend(_per_message_line(block.get("per_message")) or [])
         evidence_line = _evidence_line(block)
         if evidence_line:
             # The ratio above divides the whole bill by the records that

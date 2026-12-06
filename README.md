@@ -282,6 +282,7 @@ number the receipt in hand carries, so the row says whose number it is:
     transcripts as written  2,800,000  (every usage record)
     transcripts deduped     1,260,000  (one message counted once)
     receipt / as written 1.46x | receipt / deduped 3.24x
+    per message  2,040 receipt vs 900 transcript message(s) | 2,000.0 vs 1,400.0 token(s) each | 2.27x more messages, 1.43x tokens each -- the gap is in both, and neither factor alone accounts for it
     evidence     14 of 24 day(s) match the record sum exactly, and on those the ratio is 1.00x | the 10 short day(s) carry the gap; the amount they are short by is the missing amount the witness line counts
     per day      against the deduped figure: 0 of 24 day(s) agree with their own pair (tolerance 2%) | 24 receipt-heavy, 0 transcript-heavy | widest 4.20x (2026-09-03), narrowest 2.10x (2026-08-21) -- no_agreement
     by model     against the deduped figure: 0 of 3 model(s) agree | 3 receipt-heavy, 0 transcript-heavy | ratio 3.00x..8.00x | largest gap claude-alpha (71% of the excess) -- every_model_receipt_heavy
@@ -345,6 +346,20 @@ answer: it says repeated writes do not account for the gap on their own and leav
 unexplained rather than picking the nearest cause. Days below `--min-tokens` (default 1,000,000) are counted and do not
 vote; `--tolerance` (default 0.02) is the width that decides a match, and both numbers in force
 are printed with the verdict so the run can be repeated.
+
+**A factor between two totals is not a statement about what differs.** `receipt / deduped 3.24x`
+can come from one store counting more messages, from each message carrying more tokens, or from
+both, and the factor alone cannot say which. The `per message` row divides each side's tokens by
+its own message count — the receipt's stated `messageCount` for the same days, the scan's distinct
+`message.id`s booked on them — and prints both counts, both rates and the two factors they
+multiply out to. The verdict is `message_count`, `message_size`, `both` or `both_match` against the
+same `--tolerance`. A day votes only when the receipt states a positive count for it *and* the
+scan can count its messages; the days left out are named on a second line with the token factor
+computed over the days that did divide, so the factor printed above is never carried down to a
+smaller set. What this does **not** say: that the two counters count the same unit. The receipt's
+`messageCount` and a transcript's distinct message ids are each store's own unit (the totals line
+already says the two sides are not the same measure), so the row attributes the token factor to a
+difference in *how many messages each store counts*, never to a cause.
 
 **The aggregate ratio states what it divides by.** `receipt / as written 1.46x` divides the whole
 bill by the records that survive, so on a corpus with holes it is not a factor between two meters
