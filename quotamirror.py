@@ -8367,28 +8367,36 @@ def _compare_lines(block, width=80):
         emit("named", "not measured -- " + (attribution.get("reason") or "no manifest"))
         return lines
     parts = []
+    # The chain block has shortened a name that cannot fit since 0.53; this
+    # row printed them whole, so the same reader got one 105-column line on
+    # an 80-column screen. One helper serves both screens and a `names full`
+    # row states the cut, exactly as the chain does.
+    shortened = 0
+
+    def fit(name, room=_CHAIN_NAME_ROOM):
+        nonlocal shortened
+        shown = _fit_name(name, room)
+        if shown != str(name):
+            shortened += 1
+        return shown
+
     if attribution.get("moved_total"):
         rows = attribution.get("moved") or []
         total = attribution["moved_total"]
 
         def _move(row):
             shape = row.get("shape")
+            pair = f"{fit(row['from'], 24)} -> {fit(row['to'], 24)}"
             if shape == "appended":
-                return (
-                    f"{row['from']} -> {row['to']} (appended, "
-                    f"{row['size_from']:,} -> {row['size']:,} bytes)"
-                )
+                return f"{pair} (appended, {row['size_from']:,} -> {row['size']:,} bytes)"
             if shape == "shortened":
-                return (
-                    f"{row['from']} -> {row['to']} (shortened, "
-                    f"{row['size_from']:,} -> {row['size']:,} bytes)"
-                )
+                return f"{pair} (shortened, {row['size_from']:,} -> {row['size']:,} bytes)"
             if shape == "rewritten":
                 return (
-                    f"{row['from']} -> {row['to']} (rewritten past the 4 KiB "
+                    f"{pair} (rewritten past the 4 KiB "
                     f"prefix, {row['size']:,} bytes on both sides)"
                 )
-            return f"{row['from']} -> {row['to']}"
+            return pair
 
         shown = ", ".join(_move(row) for row in rows)
         more = f" (+{total - len(rows)} more)" if total > len(rows) else ""
@@ -8403,10 +8411,13 @@ def _compare_lines(block, width=80):
         if not total:
             continue
         names = attribution.get(key) or []
-        shown = ", ".join(names)
+        shown = ", ".join(fit(name) for name in names)
         more = f" (+{total - len(names)} more)" if total > len(names) else ""
         parts.append(f"{label} {total}: {shown}{more}")
     emit("named", "; ".join(parts) if parts else "no file in the shared manifest moved")
+    if shortened:
+        emit("names full", f"{shortened} name(s) shortened to fit; the full name is in --json")
+
     ambiguous = attribution.get("moved_ambiguous_total") or 0
     if ambiguous:
         emit(

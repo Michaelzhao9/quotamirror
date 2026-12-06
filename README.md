@@ -699,6 +699,15 @@ the first case:
 The per-shape counts are `moved_grown_total`, `moved_shortened_total` and `moved_rewritten_total`,
 and an exact rename (same size, same hash) carries no shape at all rather than a made-up zero.
 
+**A name too long for the line is shortened on every screen that prints one.** A relative transcript
+path can be longer than the 80-column screen, and the wrap helper cannot break a token without
+spaces - so until 0.102.0 the single-pair `named` row printed each name whole and produced a
+105-column line on the same screen whose chain rows shortened theirs. Both screens now cut a long
+name in the middle with `…` (both ends are kept: the directory and the file name) and print one
+`names full` row saying how many were shortened and that the full name is in `--json`; the payload
+still carries every name whole, so nothing is lost off the screen. When every name fits, the line is
+byte-identical to before and no `names full` row appears.
+
 The limit is the prefix itself: a rename that also rewrites bytes inside the first 4 KiB, and any
 file shorter than 4 KiB (whose prefix is its whole content), still reads as one name leaving while
 another enters. What the line now says is *which* limit it hit. A single leaving name beside a
