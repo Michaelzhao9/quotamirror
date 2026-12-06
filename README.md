@@ -725,6 +725,16 @@ name in the middle with `…` (both ends are kept: the directory and the file na
 still carries every name whole, so nothing is lost off the screen. When every name fits, the line is
 byte-identical to before and no `names full` row appears.
 
+**A column is not a character.** The 80-column contract is measured in display columns, not
+characters: an East Asian character takes two columns on a terminal, so a 41-character name of wide
+characters occupied 81 columns while the fit test called it short. Until 0.104.0 the shortening and
+the row's own fit test both counted characters, which printed an 87-column row on the 80-column
+screen. `_fit_name` and the comparison screen now measure width by `unicodedata.east_asian_width`
+(wide and fullwidth count two, everything else one), so a wide name is shortened by the columns it
+actually takes; ASCII names are cut at exactly the same places as before, and a real corpus of
+ASCII transcript names renders byte-identically. Combining marks are counted one column rather than
+zero - that can only shorten a name slightly earlier, never let a line overflow.
+
 The limit is the prefix itself: a rename that also rewrites bytes inside the first 4 KiB, and any
 file shorter than 4 KiB (whose prefix is its whole content), still reads as one name leaving while
 another enters. What the line now says is *which* limit it hit. A single leaving name beside a

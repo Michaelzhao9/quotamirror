@@ -8,6 +8,7 @@ import re
 import sys
 import tempfile
 import textwrap
+import unicodedata
 from pathlib import Path
 from typing import Any
 
@@ -7504,6 +7505,33 @@ _CHAIN_NAME_ROWS = 4
 _CHAIN_NAME_ROOM = 54
 
 
+def _display_width(text):
+    """Columns a terminal gives this text: wide/fullwidth 2, everything else 1.
+
+    A transcript name is a path, and a path can hold East Asian characters that
+    take two columns each. Counting characters would call a 41-character name
+    short while it occupies 81 columns and pushes the row past the 80 the rest
+    of the screen keeps. Combining marks are counted 1, not 0 - that can only
+    shorten a name a little earlier, never let a line overflow.
+    """
+    return sum(2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1 for ch in str(text))
+
+
+def _columns_kept(text, room, from_end=False):
+    """The longest end or start of `text` that fits in `room` columns."""
+    kept = []
+    used = 0
+    for ch in reversed(text) if from_end else text:
+        width = _display_width(ch)
+        if used + width > room:
+            break
+        kept.append(ch)
+        used += width
+    if from_end:
+        kept.reverse()
+    return "".join(kept)
+
+
 def _fit_name(name, room=_CHAIN_NAME_ROOM):
     """Shorten one name for the screen, keeping both ends of it.
 
@@ -7511,14 +7539,15 @@ def _fit_name(name, room=_CHAIN_NAME_ROOM):
     break a token without spaces. The end of a manifest name is the file name
     and the start is the directory, so the middle is what a reader can lose -
     and losing it is stated on a line of its own rather than left to look like
-    the whole name.
+    the whole name. `room` is a count of display columns, so a name of wide
+    characters is shortened when its columns - not its characters - overflow.
     """
     name = str(name)
-    if len(name) <= room:
+    if _display_width(name) <= room:
         return name
-    head = max(8, room // 2 - 1)
-    tail = max(8, room - head - 1)
-    return name[:head] + "\u2026" + name[-tail:]
+    head = _columns_kept(name, max(8, room // 2 - 1))
+    tail = _columns_kept(name, max(8, room - _display_width(head) - 1), from_end=True)
+    return head + "\u2026" + tail
 
 _CHAIN_NAMES_LIMIT = (
     "names are relative to the transcript root; content is compared under a name that stayed "
@@ -8331,12 +8360,15 @@ def _compare_lines(block, width=80):
 
     def emit(label, text):
         head = " " * 17 + f"{label:<8}"
-        if len(head + text) <= width:
+        # The screen contract is 80 columns, and a name can hold wide
+        # characters that take two each, so the fit test and the wrap below
+        # measure columns rather than characters.
+        if _display_width(head + text) <= width:
             lines.append(head + text)
             return
         current = head
         for word in text.split():
-            if current.strip() and len(current) + 1 + len(word) > width:
+            if current.strip() and _display_width(current) + 1 + _display_width(word) > width:
                 lines.append(current.rstrip())
                 current = " " * 26 + word
             else:
