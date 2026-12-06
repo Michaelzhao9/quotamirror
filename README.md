@@ -729,11 +729,15 @@ byte-identical to before and no `names full` row appears.
 characters: an East Asian character takes two columns on a terminal, so a 41-character name of wide
 characters occupied 81 columns while the fit test called it short. Until 0.104.0 the shortening and
 the row's own fit test both counted characters, which printed an 87-column row on the 80-column
-screen. `_fit_name` and the comparison screen now measure width by `unicodedata.east_asian_width`
-(wide and fullwidth count two, everything else one), so a wide name is shortened by the columns it
-actually takes; ASCII names are cut at exactly the same places as before, and a real corpus of
-ASCII transcript names renders byte-identically. Combining marks are counted one column rather than
-zero - that can only shorten a name slightly earlier, never let a line overflow.
+screen. From 0.105.0 the same rule covers the paths: `_short_path`, the store rows, the quiet
+reflow, the receipt reflow (`_fit`, the chokepoint every command's screen leaves through) and its
+`_wrap` all measure `unicodedata.east_asian_width` (wide and fullwidth count two, everything else
+one). A store directory holding Chinese characters printed 92 columns while its characters said it
+fit; it now prints at most 80 and the row says `(full path in --json)`. A token that alone fills the
+screen hangs under no indent, because the indent would be the only thing pushing it over. ASCII is
+unchanged: a real corpus of ASCII transcript names and paths renders byte-identically, and only a
+line whose columns differ from its characters changes at all. Combining marks are counted one column
+rather than zero - that can only shorten a name slightly earlier, never let a line overflow.
 
 The limit is the prefix itself: a rename that also rewrites bytes inside the first 4 KiB, and any
 file shorter than 4 KiB (whose prefix is its whole content), still reads as one name leaving while
