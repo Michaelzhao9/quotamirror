@@ -235,17 +235,17 @@ def test_entered_left_and_restated_add_up_to_the_printed_delta():
 
 
 def test_a_prior_table_that_does_not_reproduce_its_own_total_is_flagged_not_papered_over():
-    prior = table([("2026-05-01", 2_000_000, "record_sum")], declared=36_688_065_493)
+    prior = table([("2026-05-01", 2_000_000, "record_sum")], declared=9_999_999_999)
     current = table([("2026-05-01", 2_000_000, "record_sum")])
 
     movement = quotamirror.day_movement(prior, current)
 
     assert movement["inconsistent_prior"] is True
-    assert movement["prior_residual_tokens"] == 36_688_065_493 - 2_000_000
+    assert movement["prior_residual_tokens"] == 9_999_999_999 - 2_000_000
     # the stated total is what the move is measured against, so rows that do not
     # reproduce it cannot reconcile - the flag and the residual both say so
     assert movement["reconciled"] is False
-    assert movement["residual_tokens"] == -36_686_065_493
+    assert movement["residual_tokens"] == -9_997_999_999
 
 
 def test_nested_prints_no_movement_line_when_no_store_was_given(tmp_path):
@@ -261,7 +261,7 @@ def test_nested_prints_the_move_with_its_reason_and_no_line_over_80_columns(tmp_
     prior = table(
         [
             ("2026-05-01", 20_000_000, "record_sum"),
-            ("2026-05-02", 18_463_087_709, "neither"),
+            ("2026-05-02", 7_777_777_777, "neither"),
         ]
     )
     current = table([("2026-05-01", 20_000_000, "record_sum")], cache_only=["2026-05-02"])
@@ -276,7 +276,7 @@ def test_nested_prints_the_move_with_its_reason_and_no_line_over_80_columns(tmp_
     text = quotamirror.render_nested(payload)
 
     assert "earlier day table" in text
-    assert "18,463,087,709" in text
+    assert "7,777,777,777" in text
     assert "cache table" in text
     assert all(len(one) <= 80 for one in text.splitlines())
 

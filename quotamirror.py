@@ -9739,7 +9739,7 @@ def _fold_lines(lines, width=80):
     """
     folded = []
     for line in lines:
-        if len(line) <= width or not line.strip():
+        if _display_width(line) <= width or not line.strip():
             folded.append(line)
             continue
         prefix = _label_prefix(line)
@@ -9752,7 +9752,7 @@ def _fold_lines(lines, width=80):
         current = [words[0]]
         for word in words[1:]:
             head = prefix if not out else pad
-            if len(head + " ".join([*current, word])) <= width:
+            if _display_width(head + " ".join([*current, word])) <= width:
                 current.append(word)
                 continue
             cut = _repair_cut(current, word, head, width)
@@ -9767,7 +9767,7 @@ def _fold_lines(lines, width=80):
                 out.append(head + " ".join(current))
                 head = prefix if not out else pad
                 current = [moved]
-                if len(head + " ".join([*current, word])) <= width:
+                if _display_width(head + " ".join([*current, word])) <= width:
                     current.append(word)
                     continue
             out.append(head + " ".join(current))
@@ -9785,9 +9785,9 @@ def _short_path(text, width=80, indent=29):
     and the mark says a prefix was dropped. The whole string stays in --json.
     """
     limit = width - indent
-    if len(text) <= limit:
+    if _display_width(text) <= limit:
         return text
-    return "..." + text[-(limit - 3) :]
+    return "..." + _columns_kept(text, max(4, limit - 3), from_end=True)
 
 
 def _store_lines(block, width=80):
@@ -9805,12 +9805,15 @@ def _store_lines(block, width=80):
 
     def emit(label, text):
         head = " " * 17 + f"{label:<8}"
-        if len(head + text) <= width:
+        # Columns, not characters: a store path is a user's home directory and
+        # can hold East Asian characters that take two columns each (r420 taught
+        # _fit_name this; the rows that lay out a path never learned it).
+        if _display_width(head + text) <= width:
             lines.append(head + text)
             return
         current = head
         for word in text.split():
-            if current.strip() and len(current) + 1 + len(word) > width:
+            if current.strip() and _display_width(current) + 1 + _display_width(word) > width:
                 lines.append(current.rstrip())
                 current = " " * 26 + word
             else:
@@ -11592,7 +11595,7 @@ def _wrap(prefix, text, width=80):
             candidate = f"{current}{word}"
         else:
             candidate = f"{current} {word}"
-        if len(candidate) > width and current.strip() != prefix.strip():
+        if _display_width(candidate) > width and current.strip() != prefix.strip():
             lines.append(current)
             current = " " * len(prefix) + word
         else:
@@ -11612,7 +11615,10 @@ def _fit(lines, width=80):
     """
     out = []
     for line in lines:
-        if len(line) <= width:
+        # Columns, not characters: a model name or a path can be wide. Every
+        # command's screen leaves through _receipt -> _fit, so this is the one
+        # place the 80-column promise is kept for all of them.
+        if _display_width(line) <= width:
             out.append(line)
             continue
         labelled = re.match(r"^(\s*)([^\s][^:]{0,38}:\s+)(\S.*)$", line)
@@ -11624,18 +11630,21 @@ def _fit(lines, width=80):
             label = labelled.group(1) + labelled.group(2).rstrip()
             indent = " " * (len(label) + 1)
             words = labelled.group(3).split()
-            if len(indent) + len(words[0]) > width:
+            if len(indent) + _display_width(words[0]) > width:
                 # A path or an identifier is one word: splitting it would print
                 # something that is not the value. Give the label its own line so
                 # the only over-wide line is the token itself, never a sentence.
+                # A token that alone fills the screen hangs under nothing: an
+                # indent would be the only thing pushing it past the width.
+                hang = indent if _display_width(words[0]) <= width - len(indent) else ""
                 out.append(label)
-                out.extend(_wrap(indent, " ".join(words), width))
+                out.extend(_wrap(hang, " ".join(words), width))
                 continue
             current = f"{label} {words[0]}"
             rows = []
             for word in words[1:]:
                 candidate = f"{current} {word}"
-                if len(candidate) > width:
+                if _display_width(candidate) > width:
                     rows.append(current)
                     current = indent + word
                 else:
