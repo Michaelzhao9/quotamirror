@@ -11670,7 +11670,7 @@ def _receipt(lines, width=80):
     return "\n".join(_fit(lines, width)) + "\n"
 
 
-def _refuse(message, width=80):
+def _refuse(message, width=80, prefix=True):
     """A refusal leaves through here for the same reason a receipt does.
 
     Every screen is folded to 80 columns, but the refusals were not: a store
@@ -11679,25 +11679,61 @@ def _refuse(message, width=80):
     refusal nobody finishes reading is a refusal nobody follows. The text is
     refolded, never reworded: the same words in the same order, so a message
     that already fits prints byte-identically to before.
+
+    `prefix=False` is for text that already carries its own first word
+    (argparse's `usage:` block and its `quotamirror: error:` sentence): each
+    line keeps its own indentation and gains nothing. That is the whole reason
+    this function can also serve the parser -- one exit for stderr, or a
+    second writer quietly escapes the contract.
     """
-    text = " ".join(str(message).split())
-    prefix = "quotamirror: "
-    hanging = " " * len(prefix)
-    words = text.split()
-    rows = [prefix + words[0]] if words else [prefix.rstrip()]
-    for word in words[1:]:
-        candidate = f"{rows[-1]} {word}"
-        if _display_width(candidate) <= width:
-            rows[-1] = candidate
+    rows = []
+    for line in str(message).splitlines() or [""]:
+        words = line.split()
+        if not words:
+            rows.append(("", 0))
+            continue
+        if prefix:
+            lead = "quotamirror: "
         else:
-            rows.append(hanging + word)
-    for row in rows:
+            lead = line[: len(line) - len(line.lstrip())]
+        hanging = " " * len(lead)
+        current = lead + words[0]
+        rows.append((current, len(hanging)))
+        for word in words[1:]:
+            candidate = f"{current} {word}"
+            if _display_width(candidate) <= width:
+                current = candidate
+                rows[-1] = (current, len(hanging))
+            else:
+                current = hanging + word
+                rows.append((current, len(hanging)))
+    for row, hang in rows:
         # A path is one word: splitting it would print something that is not the
         # path. When the token alone fills the screen the indent hangs under
         # nothing, so the only over-wide line is the token itself.
-        if _display_width(row) > width and _display_width(row.strip()) > width - len(hanging):
+        if _display_width(row) > width and _display_width(row.strip()) > width - hang:
             row = row.strip()
         print(row, file=sys.stderr)
+
+
+class _RefusalParser(argparse.ArgumentParser):
+    """The parser's refusals leave through _refuse like every other one.
+
+    The parser was the one writer of refusals this tool did not own: a mistyped
+    command printed a 170-column `invalid choice` line and an 85-column usage
+    line, on the same terminal where a hand-written refusal printed one folded
+    sentence. `error()` is the only stderr path argparse has for a bad command
+    line, so folding the two pieces it prints -- the usage block, then the
+    sentence -- keeps a single writer for stderr. Help is untouched: it goes to
+    stdout, still formatted by argparse.
+    """
+
+    def error(self, message):
+        usage = self.format_usage().rstrip("\n")
+        if usage:
+            _refuse(usage, prefix=False)
+        _refuse(f"{self.prog}: error: {message}", prefix=False)
+        raise SystemExit(2)
 
 
 def render_capture(payload):
@@ -12085,7 +12121,7 @@ def render_start(payload):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(prog="quotamirror")
+    parser = _RefusalParser(prog="quotamirror")
     sub = parser.add_subparsers(dest="command")
     scan = sub.add_parser("scan", help="read a usage cache and print a receipt")
     _add_path_arg(
