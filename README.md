@@ -999,27 +999,45 @@ against the days its own transcripts cover:
 - `hole` — the directory holds transcripts on other days and prompts on days it does not cover.
   The join is calibrated inside that directory, so those days were captured and then removed,
   not never written;
-- `no_records` — prompts and no transcript at all: work is evidenced and nothing survives to say
-  how much of it was written;
+- `no_records` — prompts and no transcript at all. If the directory is on disk, work is evidenced
+  and nothing survives to say how much of it was written; if it is not on disk, the join itself
+  failed and nothing about removal can be claimed;
 - `covered` — every prompt day holds a transcript.
 
-A directory name that matches nothing on disk is still reported: a join that fails is a finding,
-and dropping it would make the census look clean. The row also counts the receipt's billed days
-that hold no record at all, split by whether a prompt was typed that day or none was.
+Those two empty joins are different findings and the row never prints one number for both. A
+directory that exists with no `*.jsonl` under it is a directory that was emptied — removal
+evidence. A directory *name* with no directory behind it is a renamed or moved project: a failed
+join, counted apart and never claimed as removal. A census whose every empty join is of that
+second kind reports `prompt_join_failed` instead of `prompt_unbacked`, because the prompt history
+alone cannot tell a deleted transcript from a path that no longer exists.
+
+The row prints the span of the days it counted, and how much of that count sits inside the reading's
+own window. The census still reads the whole corpus — clipping it would answer a different question
+than "was this ever written" — so a `quiet --since` run names the window instead of shrinking the
+count:
 
 ```
-  capture    12 of 14 prompt day(s) in ~/work/api hold no transcript while 2 do,
-             so those days were captured and removed
+  capture     2,607 prompt(s) over 33 day(s) (2026-02-10..2026-11-11) have no
+              transcript at all; 1,943 of them on 21 day(s) inside
+              2026-09-30..2026-10-25; 14 prompt(s) in 2 directory name(s) with no
+              directory on disk were not counted, a failed join and not a removal
+              -- prompt_unbacked
 ```
+
+(Synthetic figures, labelled as such — real totals stay off this page.) The named directory and
+its per-directory counts arrive the same way in `hole` rows, and the payload carries `dir_exists`
+per row plus `prompts_without_records`, `prompts_without_directory`, `dirs_missing`,
+`unbacked_window`, `window` and the two `*_in_window` counts, so a reader never has to re-read
+either store to ask which days a figure meant.
 
 What it does not answer is who removed them. Cleanup, rotation and a machine switch leave the
 same shape here, so the verdict stops at `captured and removed`, and the meter check's closing
 sentence now reads that finding rather than calling the remainder unexplained. Two cases add no
 clause to that sentence: a census that measured nothing (no history file, no readable prompt)
-prints `not measured` with its reason and contributes no row at all, and one that finds prompts
-with no transcript anywhere reports `prompt_unbacked` and still keeps the old words, because no
-within-directory calibration exists to say how much was lost. A census that measured nothing
-never removes a sentence it cannot answer.
+prints `not measured` with its reason and contributes no row at all, and one that reports
+`prompt_unbacked` or `prompt_join_failed` keeps the old words, because no within-directory
+calibration exists to say how much was lost. A census that measured nothing never removes a
+sentence it cannot answer.
 
 ### `nested` — root and subagent scope
 

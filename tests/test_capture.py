@@ -149,8 +149,12 @@ def test_a_project_with_no_directory_is_reported_not_dropped(tmp_path):
     assert row["verdict"] == "no_records"
     assert block["unmatched_projects"] == 1
     # Nothing survives for that directory, so no within-directory calibration
-    # exists - the prompt history alone cannot say the transcripts were removed.
-    assert block["verdict"] == "prompt_unbacked"
+    # exists - and the directory itself is not on disk, so the empty join is a
+    # failed join: the prompt history alone cannot say the transcripts were
+    # removed. (Before 0.110 this read prompt_unbacked, which claimed removal
+    # from a directory that was never found.)
+    assert row["dir_exists"] is False
+    assert block["verdict"] == "prompt_join_failed"
 
 
 def test_missing_history_is_not_measured(tmp_path):

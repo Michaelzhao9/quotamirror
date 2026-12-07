@@ -11445,7 +11445,21 @@ def _corpus_days(root):
     return days, total
 
 
-def capture_census(cache, projects_root, history_path):
+def _dirs_on_disk(root):
+    """The directory names that exist under the projects root.
+
+    A transcript bucket only exists for a directory that holds `*.jsonl`, so
+    `name in corpus` cannot tell an emptied directory from a directory that
+    never existed. Those are two different findings: the first is removal, the
+    second is a join that failed, and only the second is allowed to say nothing.
+    """
+    root_path = Path(root)
+    if not root_path.exists():
+        return set()
+    return {path.name for path in root_path.iterdir() if path.is_dir()}
+
+
+def capture_census(cache, projects_root, history_path, window=None):
     """Was a day with no transcript ever captured, or was it never written?
 
     The record-rate axis locates a token gap on records the corpus does not
@@ -11462,6 +11476,17 @@ def capture_census(cache, projects_root, history_path):
     * `no_records` - prompts and no transcript at all. Work happened, nothing
       survives, and no within-directory calibration exists to say how much;
     * `covered` - every prompt day holds a transcript.
+
+    Two empty joins are not the same finding, and the row no longer prints one
+    number for both. A directory that exists on disk with no transcript is a
+    removal; a directory name with no directory on disk is a join that failed
+    (a renamed or moved project), where a missing transcript says nothing about
+    removal. Those prompts are counted apart and never claimed as evidence.
+
+    `window` is the span the surrounding reading judges. The census still reads
+    the whole corpus - clipping it would answer a different question than "was
+    this ever written" - so the row names the span it counted and how much of
+    that count falls inside the window.
 
     A directory name that matches no directory on disk is still reported: the
     join failing is a finding, and dropping it would make the census look clean.
@@ -11483,6 +11508,14 @@ def capture_census(cache, projects_root, history_path):
         "history_window": None,
         "of_which_prompted": 0,
         "of_which_unwitnessed": 0,
+        "prompts_without_records": 0,
+        "prompt_days_without_records": 0,
+        "unbacked_window": None,
+        "prompts_without_directory": 0,
+        "dirs_missing": 0,
+        "window": [str(window[0]), str(window[1])] if window else None,
+        "prompts_without_records_in_window": None,
+        "prompt_days_without_records_in_window": None,
         "records": 0,
         "history": str(history_path),
         "projects": str(projects_root),
@@ -11506,7 +11539,11 @@ def capture_census(cache, projects_root, history_path):
         return block
     corpus, records = _corpus_days(projects_root)
     block["records"] = records
+    on_disk = _dirs_on_disk(projects_root)
     all_prompt_days = set()
+    unbacked_by_day = {}
+    missing_prompts = 0
+    missing_dirs = set()
     rows = []
     for project, days in prompts.items():
         name = project_dir_name(project)
@@ -11515,9 +11552,19 @@ def capture_census(cache, projects_root, history_path):
         all_prompt_days |= prompt_days
         covered = prompt_days.intersection(bucket)
         holes = prompt_days - covered
+        exists = name in on_disk
+        if exists:
+            # A directory that is there and holds nothing is removal evidence.
+            for day in holes:
+                unbacked_by_day[day] = unbacked_by_day.get(day, 0) + days[day]
+        else:
+            # No directory to join to: a failed join, never a removal claim.
+            missing_dirs.add(name)
+            missing_prompts += sum(days[day] for day in holes)
         row = {
             "project": project,
             "dir": name,
+            "dir_exists": exists,
             "matched": name in corpus,
             "prompt_days": len(prompt_days),
             "prompts": sum(days.values()),
@@ -11566,8 +11613,24 @@ def capture_census(cache, projects_root, history_path):
     block["billed_days_without_records"] = len(empty)
     block["of_which_prompted"] = len([day for day in empty if day in all_prompt_days])
     block["of_which_unwitnessed"] = len([day for day in empty if day not in all_prompt_days])
+    block["prompts_without_records"] = sum(unbacked_by_day.values())
+    block["prompt_days_without_records"] = len(unbacked_by_day)
+    block["unbacked_window"] = (
+        [min(unbacked_by_day), max(unbacked_by_day)] if unbacked_by_day else None
+    )
+    block["prompts_without_directory"] = missing_prompts
+    block["dirs_missing"] = len(missing_dirs)
+    if block["window"]:
+        low, high = block["window"]
+        inside = [day for day in unbacked_by_day if low <= day <= high]
+        block["prompts_without_records_in_window"] = sum(
+            unbacked_by_day[day] for day in inside
+        )
+        block["prompt_days_without_records_in_window"] = len(inside)
     calibrated = [row for row in rows if row["verdict"] == "hole"]
     unbacked = [row for row in rows if row["verdict"] == "no_records"]
+    # Only a directory that is there and holds nothing speaks about removal.
+    removal = [row for row in unbacked if row["dir_exists"]]
     block["available"] = True
     if calibrated:
         block["verdict"] = "capture_holes"
@@ -11580,12 +11643,27 @@ def capture_census(cache, projects_root, history_path):
             "survive, so those days were captured and then removed rather than "
             "never written"
         )
-    elif unbacked:
+    elif removal:
         block["verdict"] = "prompt_unbacked"
         block["reason"] = (
-            f"{len(unbacked)} project director{'y' if len(unbacked) == 1 else 'ies'} "
+            f"{len(removal)} project director{'y' if len(removal) == 1 else 'ies'} "
             "hold prompts and no transcript at all, so work is evidenced while no "
             "transcript survives to say how much of it was written"
+        )
+        if missing_dirs:
+            block["reason"] += (
+                f"; {_fmt(missing_prompts)} prompt(s) in {len(missing_dirs)} "
+                "directory name(s) with no directory on disk are counted apart - "
+                "a failed join, not a removal"
+            )
+    elif unbacked:
+        # Every empty join is a name with no directory behind it, so nothing
+        # here can tell removal from a project that moved.
+        block["verdict"] = "prompt_join_failed"
+        block["reason"] = (
+            f"none of the {len(unbacked)} project directory name(s) holding "
+            "prompts exists on disk, so their missing transcripts are failed "
+            "joins and removal is not claimed"
         )
     else:
         block["verdict"] = "no_hole"
@@ -12020,10 +12098,38 @@ def _capture_line(block):
             f"{deepest['record_days']} do, so those days were captured and removed",
         )
     if block.get("verdict") == "prompt_unbacked":
+        first, last = block["unbacked_window"]
+        sentence = (
+            f"{_fmt(block['prompts_without_records'])} prompt(s) over "
+            f"{block['prompt_days_without_records']} day(s) ({first}..{last}) have "
+            "no transcript at all"
+        )
+        # The census reads the whole history, so inside a narrowed reading the
+        # row says which slice of its own count the window holds.
+        window = block.get("window")
+        if window:
+            inside_days = block.get("prompt_days_without_records_in_window") or 0
+            inside = block.get("prompts_without_records_in_window") or 0
+            if inside_days:
+                sentence += (
+                    f"; {_fmt(inside)} of them on {inside_days} day(s) inside "
+                    f"{window[0]}..{window[1]}"
+                )
+            else:
+                sentence += f"; none of them falls inside {window[0]}..{window[1]}"
+        if block.get("dirs_missing"):
+            sentence += (
+                f"; {_fmt(block['prompts_without_directory'])} prompt(s) in "
+                f"{block['dirs_missing']} directory name(s) with no directory on "
+                "disk were not counted, a failed join and not a removal"
+            )
+        return _wrap("  capture    ", f"{sentence} -- prompt_unbacked")
+    if block.get("verdict") == "prompt_join_failed":
         return _wrap(
             "  capture    ",
-            f"{block['prompts']} prompt(s) over {block['prompt_days']} day(s) have "
-            "no transcript at all -- prompt_unbacked",
+            f"none of the {block['dirs_missing']} project directory name(s) holding "
+            "prompts exists on disk, so their missing transcripts are failed joins "
+            "and removal is not claimed -- prompt_join_failed",
         )
     return ["  capture    every prompt day holds a transcript -- no_hole"]
 
@@ -12797,6 +12903,13 @@ def main(argv=None):
                     cache,
                     root,
                     Path(args.path).expanduser().parent / "history.jsonl",
+                    # The census reads the whole corpus, so a narrowed reading
+                    # hands it the window only to say which slice it covers.
+                    window=(
+                        payload.get("window")
+                        if payload.get("window_basis") == "declared"
+                        else None
+                    ),
                 )
             )
             # The census is measured after the meter check, so its finding has
