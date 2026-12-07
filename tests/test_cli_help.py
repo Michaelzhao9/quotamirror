@@ -51,3 +51,23 @@ def test_help_shows_the_tolerance_default_as_a_percent(capsys):
     assert "--tolerance" in out, out
     assert "(default 0.02 = 2%)" in out, out
     assert "%%" not in out, out
+
+
+def test_no_help_line_breaks_a_word_at_a_hyphen(capsys):
+    """argparse wraps help on hyphens, so a path can be printed in two pieces.
+
+    `scan --help` printed `(default ~/.claude/stats-` / `cache.json)` once a long
+    option name widened the flag column. The reader then copies a default that
+    does not exist, from the command they run first. A word is never split at a
+    hyphen; a token too long for its column overflows it instead, where a reader
+    can see the whole thing.
+    """
+    split = []
+    for name in _subcommands(capsys):
+        with pytest.raises(SystemExit):
+            quotamirror.main([name, "--help"])
+        lines = capsys.readouterr().out.splitlines()
+        for prev, nxt in zip(lines, lines[1:]):
+            if prev.endswith("-") and nxt.strip()[:1].isalpha():
+                split.append(f"{name}: {prev!r} + {nxt!r}")
+    assert split == [], "help breaks a word at a hyphen:\n" + "\n".join(split)

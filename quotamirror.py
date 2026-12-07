@@ -872,6 +872,33 @@ def render_text(payload, source="(unknown)"):
             lines.append("  every activity day has a token record")
     else:
         lines.append("  none recorded in this receipt - there is no day to reconcile")
+
+    beyond = payload.get("beyond_receipt")
+    if beyond is not None:
+        lines.append("")
+        lines.append("BEYOND THIS RECEIPT (measured from the transcripts, not declared by the receipt)")
+        if not beyond["measured"]:
+            lines.append(f"  not measured - {beyond['reason']}")
+        elif beyond["days"]:
+            lines.append(
+                f"  {beyond['days']} day(s) after {beyond['receipt_last_day']} "
+                f"({_range(beyond['first'], beyond['last'])}), "
+                f"{_fmt(beyond['tokens'])} token(s) in usage records"
+            )
+            lines.append(
+                "  -- no lifetime figure above includes them; a receipt token and a "
+                "record token are not the same measure"
+            )
+            lines.append(
+                f"  reading {beyond['files']} file(s), "
+                f"{_fmt(beyond['records'])} usage record(s)"
+            )
+        else:
+            lines.append(
+                f"  no transcript day after {beyond['receipt_last_day']} "
+                f"({beyond['files']} file(s) read, {_fmt(beyond['records'])} usage "
+                "record(s)) - the receipt is the newest reading in this store"
+            )
     return _receipt(lines)
 
 
@@ -5610,6 +5637,68 @@ def transcript_window(root, max_files=None):
             "records_without_timestamp": untimed,
             "note": _coverage_note(scan["records"], untimed),
         },
+    }
+
+
+def beyond_receipt(receipt, window):
+    """The part of the transcript store that falls after the receipt's last day.
+
+    A receipt is a snapshot, and `scan` calls its totals lifetime because that is
+    what the file declares. On this machine the file stopped being written on
+    2026-10-25 while the transcripts run on to 2026-12-07: 35 days and 17.2B
+    token(s) that no figure on that screen includes, and the reader only learns it
+    by running `quiet` and reading its tail line.
+
+    The horizon is the receipt's own far end, the same one `quiet` takes: the
+    newest day its day tables reach, or lastComputedDate when that is newer. A
+    cache can carry a day row past the day it says it was computed on, and a
+    block that read only lastComputedDate would count that day as beyond while
+    `quiet`'s tail excluded it - two tails for one corpus. A test pins the two
+    commands to the same numbers.
+
+    The two sides are different measures - the receipt declares an attribution
+    total, the transcripts count usage records - so this block names the days and
+    their tokens and refuses to add them into one "real" lifetime figure. A day
+    that the receipt already covers is not listed, whatever the transcript holds
+    for it: `quiet` is the command that compares those days.
+    """
+    horizons = []
+    coverage = receipt.get("coverage") or {}
+    for value in (
+        receipt.get("as_of"),
+        coverage.get("tokens_last"),
+        coverage.get("activity_last"),
+    ):
+        parsed = _day_of(value) if value else None
+        if parsed is not None:
+            horizons.append(parsed)
+    if not horizons:
+        return {
+            "measured": False,
+            "reason": (
+                "the receipt carries no lastComputedDate and no day row, so there "
+                "is no day to place a transcript day after"
+            ),
+        }
+
+    horizon = max(horizons)
+    after = {
+        day: tokens
+        for day, tokens in (window.get("day_totals") or {}).items()
+        if _day_of(day) is not None and _day_of(day) > horizon
+    }
+    ordered = sorted(after)
+    return {
+        "measured": True,
+        "receipt_last_day": horizon.isoformat(),
+        "days": len(ordered),
+        "first": ordered[0] if ordered else None,
+        "last": ordered[-1] if ordered else None,
+        "tokens": sum(int(after[day] or 0) for day in ordered),
+        "files": int(window.get("files") or 0),
+        "records": int(window.get("records") or 0),
+        # Named in the payload so a consumer of the JSON cannot add the two.
+        "same_measure": False,
     }
 
 
@@ -11716,6 +11805,25 @@ def _refuse(message, width=80, prefix=True):
         print(row, file=sys.stderr)
 
 
+class _HelpFormatter(argparse.HelpFormatter):
+    """Help that never splits a word at a hyphen.
+
+    argparse wraps with `break_on_hyphens=True`, so once a long option name widened
+    the flag column `scan --help` printed `(default ~/.claude/stats-` / `cache.json)`
+    -- a default the reader cannot copy, from the command they run first. A token
+    too long for its column now overflows it, where the whole value is visible.
+
+    The wrap happens in `textwrap.wrap` inside `_split_lines`, not through this
+    formatter's own instance attributes, so the flag has to be set on that call.
+    """
+
+    def _split_lines(self, text, width):
+        text = self._whitespace_matcher.sub(" ", text).strip()
+        import textwrap
+
+        return textwrap.wrap(text, width, break_on_hyphens=False)
+
+
 class _RefusalParser(argparse.ArgumentParser):
     """The parser's refusals leave through _refuse like every other one.
 
@@ -11734,6 +11842,12 @@ class _RefusalParser(argparse.ArgumentParser):
             _refuse(usage, prefix=False)
         _refuse(f"{self.prog}: error: {message}", prefix=False)
         raise SystemExit(2)
+
+    def __init__(self, *args, **kwargs):
+        # Every subparser is built from this class too, so the formatter that
+        # refuses to split a word at a hyphen is the one the whole CLI uses.
+        kwargs.setdefault("formatter_class", _HelpFormatter)
+        super().__init__(*args, **kwargs)
 
 
 def render_capture(payload):
@@ -12131,6 +12245,14 @@ def main(argv=None):
     )
     scan.add_argument("--json", action="store_true", help="machine-readable payload")
     scan.add_argument("--today", default=None, help="YYYY-MM-DD; enables staleness measurement")
+    scan.add_argument(
+        "--claude-transcripts",
+        default=None,
+        help=(
+            "a Claude transcript directory (~/.claude/projects); adds the days after "
+            "the receipt's last one, which no lifetime figure here includes"
+        ),
+    )
     units = sub.add_parser("units", help="magnitude audit: zero capacities, inferred units, percent scales")
     _add_path_arg(
         units,
@@ -12818,6 +12940,20 @@ def main(argv=None):
         return 2
 
     payload = summarize(cache, today=args.today)
+    if getattr(args, "claude_transcripts", None):
+        root = Path(args.claude_transcripts).expanduser()
+        if not root.exists():
+            _refuse(
+                f"--claude-transcripts {args.claude_transcripts}: no such directory, so no "
+                "day after the receipt could be measured"
+            )
+            return 2
+        try:
+            window = transcript_window(root)
+        except OSError as exc:
+            _refuse(f"cannot read {args.claude_transcripts}: {exc.strerror or exc}")
+            return 2
+        payload["beyond_receipt"] = beyond_receipt(payload, window)
     payload["source"] = args.path
     payload = redact_home(payload)
     if args.json:

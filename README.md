@@ -104,6 +104,33 @@ receipt is consulted: a store that holds no per-day record before the table's fi
 cannot make that period measurable, so the span is reported as covered or not covered,
 never estimated.
 
+**`TOTAL` may be a bill that stopped being written.** On the machine this was measured on,
+`~/.claude/stats-cache.json` was last written 2026-10-25 while the transcripts ran on to
+2026-12-07: 35 days and 17.6B token(s) behind a line that calls itself lifetime, and the only
+way to see it was to run `quiet` and read its tail line. From 0.108.0
+`scan --claude-transcripts DIR` measures that second window from the usage records and prints
+it under the receipt:
+
+```
+BEYOND THIS RECEIPT (measured from the transcripts, not declared by the receipt)
+  35 day(s) after 2026-10-25 (2026-10-26 .. 2026-12-07), 17,564,276,284 token(s)
+  in usage records
+  -- no lifetime figure above includes them; a receipt token and a record token
+  are not the same measure
+  reading 900 file(s), 176,493 usage record(s)
+```
+
+The block never adds the two sides into one "real" lifetime total, because a receipt token is
+an attribution total and a transcript token is a usage record: JSON carries `beyond_receipt`
+with `days`, `first`, `last`, `tokens`, `files`, `records` and `same_measure: false`. Two
+absences are measured as absences and printed with what they were measured over — no day after
+the receipt (`no transcript day after 2026-10-25 (900 file(s) read, ...)`, which says the
+receipt is the newest reading in this store), and a receipt with no day row at all
+(`not measured - ...`). The horizon is the receipt's own far end, the same one `quiet` takes
+(the newest day either table reaches, or `lastComputedDate` when that is newer), so a cache
+whose day table runs past its `lastComputedDate` cannot make the two commands print different
+tails — a test runs both and compares the numbers.
+
 ### `units` — audit magnitude and counter shape
 
 ```bash
@@ -1073,7 +1100,7 @@ Individual commands may expose additional refusal states in their JSON payloads;
 uv run --with pytest pytest -q
 ```
 
-The suite covers receipt reconciliation, unit and cumulative checks, loop deduplication, schema drift, two-reading revisions, cross-harness witnesses, polling shares, nested scope, trailing-window tokens (including agreement with `nested` on the same corpus), day-level cross-checks, arbitration between record-sum and message-id-merged totals, that every command can format its own `--help`, and that every option carries a description naming its own default.
+The suite covers receipt reconciliation, unit and cumulative checks, loop deduplication, schema drift, two-reading revisions, cross-harness witnesses, polling shares, nested scope, trailing-window tokens (including agreement with `nested` on the same corpus), day-level cross-checks, arbitration between record-sum and message-id-merged totals, that every command can format its own `--help`, that every option carries a description naming its own default, and that `scan`'s days after the receipt agree with `quiet`'s tail on one corpus.
 
 ## Limitations
 
