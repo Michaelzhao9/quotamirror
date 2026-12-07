@@ -9056,6 +9056,7 @@ def _quiet_meter_check(
     tools_by_day=None,
     raw_tokens_by_day=None,
     scan=None,
+    declared_window=None,
 ):
     """Do the two token meters count the same thing, or only the same days?
 
@@ -9098,6 +9099,31 @@ def _quiet_meter_check(
         "min_day_ratio": None,
         "reason": None,
     }
+    # A declared window is the window every axis below is measured on. The
+    # blocks are built from day-keyed tables, so the clamp happens once here,
+    # on the tables themselves, rather than being re-stated by each axis: a
+    # per-axis rule is a per-axis chance to forget the window, which is how the
+    # witness came to print 36 day(s) under a 26-day window line.
+    block["axis_window"] = None
+    block["axis_window_basis"] = None
+    if declared_window:
+        low, high = str(declared_window[0]), str(declared_window[1])
+        billed_days = _clip_to_window(billed_days, low, high)
+        billed_by_model = _clip_to_window(billed_by_model, low, high)
+        billed_messages = _clip_to_window(billed_messages, low, high)
+        record_cells = _clip_to_window(record_cells, low, high)
+        receipt_tools = _clip_to_window(receipt_tools, low, high)
+        tools_by_day = _clip_to_window(tools_by_day, low, high)
+        raw_tokens_by_day = _clip_to_window(raw_tokens_by_day, low, high)
+        records_by_day = _clip_to_window(records_by_day, low, high)
+        transcript_days = _clip_to_window(transcript_days, low, high)
+        transcript_written = _clip_to_window(transcript_written, low, high)
+        transcript_by_model = _clip_to_window(transcript_by_model, low, high)
+        written_unknown = {
+            day for day in written_unknown if low <= str(day) <= high
+        }
+        block["axis_window"] = [low, high]
+        block["axis_window_basis"] = "declared"
     block["evidence"] = _evidence_block()
     block["attribution"] = _attribution_block(None, [], None)
     block.update(_model_axis({}, {}, [], tol))
@@ -9298,7 +9324,37 @@ def _quiet_meter_check(
     return block
 
 
-def quiet_days(cache, scan, min_tokens=None, tolerance=None, prior=None, priors=None):
+def _declared_start(since):
+    """The window start the caller declared, or None.
+
+    A declared start is a question about a slice, so it is parsed once here and
+    carried into the payload under its own key: a clamped window has to say so,
+    because the same dates computed from the two spans mean something else.
+    """
+    if since is None:
+        return None
+    try:
+        return date.fromisoformat(str(since))
+    except ValueError:
+        raise ValueError(f"--since must be YYYY-MM-DD, got {since!r}") from None
+
+
+def _clip_to_window(table, low, high):
+    """The rows of a day-keyed table that sit inside [low, high].
+
+    Keys are left as they arrived (the receipt keys by `date`, the scan by the
+    string it wrote), so every axis downstream sees exactly the rows it would
+    have seen whole - only fewer of them.
+    """
+    kept = {}
+    for day, value in (table or {}).items():
+        key = day if isinstance(day, str) else str(day)
+        if low <= key <= high:
+            kept[day] = value
+    return kept
+
+
+def quiet_days(cache, scan, min_tokens=None, tolerance=None, prior=None, priors=None, since=None):
     """Name the days each of two stores is silent on, and compare readings.
 
     `_quiet_days` decides the days; this wrapper adds the comparison of the
@@ -9314,7 +9370,7 @@ def quiet_days(cache, scan, min_tokens=None, tolerance=None, prior=None, priors=
     adds no chain key at all, so a payload from a single comparison does not
     change shape.
     """
-    payload = _quiet_days(cache, scan, min_tokens=min_tokens, tolerance=tolerance)
+    payload = _quiet_days(cache, scan, min_tokens=min_tokens, tolerance=tolerance, since=since)
     reading = (payload.get("arbitration") or {}).get("reading") or {}
     payload["reading_compare"] = compare_readings(reading, prior)
     if priors and len(priors) >= 2:
@@ -9348,7 +9404,7 @@ def _billed_reason(days, tokens, inside, span):
     )
 
 
-def _quiet_days(cache, scan, min_tokens=None, tolerance=None):
+def _quiet_days(cache, scan, min_tokens=None, tolerance=None, since=None):
     """Name the days each of two independent stores is silent on.
 
     `recent --by-day` can already say a day carries no token record. It cannot
@@ -9382,6 +9438,7 @@ def _quiet_days(cache, scan, min_tokens=None, tolerance=None):
     row. Days outside the window are counted, not dropped, in
     `days_outside_window`.
     """
+    declared = _declared_start(since)
     activity = _receipt_day_table(cache)
     billed_days = _receipt_token_table(cache)
     billed_by_model = _receipt_model_table(cache)
@@ -9470,6 +9527,9 @@ def _quiet_days(cache, scan, min_tokens=None, tolerance=None):
         "receipt_token_days": len(billed_days),
         "transcript_span": None,
         "window": None,
+        "window_basis": None,
+        "declared_start": None,
+        "shared_span_start": None,
         "days_in_window": 0,
         "days_measured": 0,
         "days_receipt_billed": 0,
@@ -9574,6 +9634,27 @@ def _quiet_days(cache, scan, min_tokens=None, tolerance=None):
         )
         return payload
 
+    # A declared start asks about a slice of the shared span, so it can only
+    # narrow what the two stores already agree to judge - it can never extend a
+    # window past a day one side does not reach. What it narrows away is counted
+    # as outside the window (below), and when it narrows the window to nothing,
+    # that is a refusal and not a window of zero measured days: zero would read
+    # as agreement.
+    if declared is not None:
+        payload["window_basis"] = "declared"
+        payload["declared_start"] = declared.isoformat()
+        payload["shared_span_start"] = start.isoformat()
+        start = max(start, declared)
+        if start > end:
+            payload["verdict"] = "empty_declared_window"
+            payload["reason"] = (
+                f"--since {declared.isoformat()} leaves no day both stores reach: the window "
+                f"ends {end.isoformat()}, so no day can be judged; drop or widen --since"
+            )
+            return payload
+    else:
+        payload["window_basis"] = "shared_span"
+
     payload["window"] = [str(start), str(end)]
     payload["arbitration"] = _quiet_meter_check(
         billed_days,
@@ -9593,6 +9674,7 @@ def _quiet_days(cache, scan, min_tokens=None, tolerance=None):
         tools_by_day=scan_tools,
         raw_tokens_by_day=scan_raw_tokens,
         scan=scan,
+        declared_window=(start, end) if declared is not None else None,
     )
     rows = []
     day = start
@@ -10070,10 +10152,16 @@ def render_quiet(payload):
         f"  transcripts {_range(*payload['transcript_span']) if payload['transcript_span'] else 'none'}"
     )
     if payload["window"]:
-        lines.append(
+        window_line = (
             f"  window      {payload['window'][0]} .. {payload['window'][1]} "
             f"({payload['days_in_window']} day(s))"
         )
+        if payload.get("window_basis") == "declared":
+            window_line += (
+                f", start declared from --since (the shared span reaches "
+                f"{payload.get('shared_span_start')}); the days before it are counted outside"
+            )
+        lines.append(window_line)
     else:
         lines.append("  window      none -- the two stores share no day")
     if payload.get("days_after_receipt"):
@@ -12444,6 +12532,16 @@ def main(argv=None):
         ),
     )
     quiet.add_argument("--json", action="store_true", help="machine-readable payload")
+    quiet.add_argument(
+        "--since",
+        default=None,
+        metavar="YYYY-MM-DD",
+        help=(
+            "declared start of the window (default: None -- the window starts where the two "
+            "stores' spans meet); use it to ask about a slice instead of the whole receipt, "
+            "and the days it leaves out are counted outside"
+        ),
+    )
 
     nested = sub.add_parser(
         "nested",
@@ -12602,6 +12700,12 @@ def main(argv=None):
         if not root.exists():
             _refuse(f"no transcripts at {root}")
             return 2
+        if args.since is not None:
+            try:
+                _declared_start(args.since)
+            except ValueError as exc:
+                _refuse(f"{exc}")
+                return 2
         priors = []
         store_dir = None
         corpus = None
@@ -12652,6 +12756,7 @@ def main(argv=None):
             tolerance=args.tolerance,
             prior=prior,
             priors=priors,
+            since=args.since,
         )
         payload["source"] = str(Path(args.path).resolve())
         payload["transcript_root"] = str(root.resolve())

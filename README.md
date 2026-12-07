@@ -285,6 +285,7 @@ python3 quotamirror.py quiet --compare-reading a.json --compare-reading b.json  
 python3 quotamirror.py quiet --manifest --json > reading-a.json  # ...and name the file
 python3 quotamirror.py quiet --manifest --store ./readings       # keep it; the next run finds it
 python3 quotamirror.py quiet --manifest --store ./readings       # ...and compares against it
+python3 quotamirror.py quiet --since 2026-09-30                  # ask about a slice, not the whole receipt
 ```
 
 `recent --by-day` can say a day carries no token record. It cannot say *why*, and inside a
@@ -361,6 +362,42 @@ facts in `--json`. They are not added to `days_in_window` and do not enter any v
 receipt states nothing about those days, so nothing about them is claimed — they are outside
 what this comparison can see. A cache that stopped a month early is exactly what a window
 with no end noted looks like, and this tool exists to stop that reading.
+
+**A window you declare is the window every axis is measured on.** The default window is the
+two stores' shared span, which answers "where do these two disagree". It is the wrong window
+for "is *last month* consistent": a six-month receipt whose older days no longer have records
+drags every ratio toward the missing months. `--since YYYY-MM-DD` clamps the start, and the
+window line says the start was declared rather than computed so a clamped window cannot be
+read as a shared span that happens to start there. A start that leaves no shared day is
+refused by name (`empty_declared_window`) instead of printing a window of zero measured days,
+which would read as agreement.
+
+The clamp used to move only the window line, the day rows and the totals: the `witness`, `by
+cell`, `by name`, `record rate` and `settlement` blocks were still built from the receipt's
+whole day table, so a 26-day window could be followed by a line counting 36 days — one word
+with two tail numbers, and no way to tell a finding from a bug. The clamp now happens once,
+on the day-keyed tables themselves, so every block below the window line counts the window it
+is printed under; the days cut away stay counted in `days_outside_window` and nowhere else.
+`--json` names the window each axis was measured on (`arbitration.axis_window`, with
+`arbitration.axis_window_basis: declared`; both `null` when the window was computed).
+Measured on the machine this was written on, `quiet --since 2026-09-30`:
+
+```
+  window      2026-09-30 .. 2026-10-25 (26 day(s)), start declared from --since
+              (the shared span reaches 2026-05-03); the days before it are
+              counted outside
+    witness      4 day(s) exact | 11 short (18,463,087,709
+                 billed, 17,041,262,748 missing) |
+                 9 absent (11,170,277,057 billed, no record)
+                 -- checked 15.0% of 34,863,942,431 billed tokens; exact where
+                 evidence survives; widest short day 2026-10-09 391.42x
+```
+
+The witness's own `receipt_total` is now the same number the `token meter` line states for
+the window (34,863,942,431 here), which is the check that the two lines are about one window:
+before the clamp reached the axes, the two figures were the window's bill and the receipt's
+lifetime bill side by side under one heading. The same applies to cells (`44 cell(s)` in this
+window) and to the settlement's day list, whose first and last day are the window's own.
 
 **Two totals printed side by side invite a subtraction, so the difference is measured.** The
 transcript corpus can differ from the receipt in one mechanical way a reader can check: a
