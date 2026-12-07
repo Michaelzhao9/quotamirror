@@ -12032,7 +12032,13 @@ def render_capture(payload):
         _wrap(
             "  dirs      ",
             f"{payload['matched_projects']} with a surviving transcript, "
-            f"{payload['unmatched_projects']} with none",
+            f"{payload['unmatched_projects']} with none"
+            + (
+                f" ({payload['dirs_missing']} of those names with no directory "
+                "on disk)"
+                if payload.get("dirs_missing")
+                else ""
+            ),
         )
     )
     lines.append("")
@@ -12043,7 +12049,12 @@ def render_capture(payload):
                 _wrap(
                     "    ",
                     f"{row['prompt_days']} prompt day(s), no transcript - "
-                    f"{_fmt(row['prompts'])} prompt(s) unanswered by any record",
+                    f"{_fmt(row['prompts'])} prompt(s) unanswered by any record"
+                    + (
+                        " - no directory on disk, so nothing could be joined"
+                        if not row.get("dir_exists")
+                        else ""
+                    ),
                 )
             )
         else:
@@ -12073,13 +12084,25 @@ def render_capture(payload):
     )
     lines.extend(_wrap("  verdict   ", f"{payload['verdict']} -- {payload['reason']}"))
     lines.append("")
-    lines.extend(
-        _wrap(
-            "  read:     ",
-            "a prompt day with no transcript is a day the store lost, not a day "
-            "without work; what removed it is not answered here",
+    if payload.get("verdict") == "prompt_join_failed":
+        # The row above just said the lookup failed; the footer may not then
+        # read the same empty join as a lost day.
+        lines.extend(
+            _wrap(
+                "  read:     ",
+                "the directory these prompts name is not on disk, so the empty "
+                "join names a failed lookup and not a lost day; what removed it "
+                "is not answered here",
+            )
         )
-    )
+    else:
+        lines.extend(
+            _wrap(
+                "  read:     ",
+                "a prompt day with no transcript is a day the store lost, not a day "
+                "without work; what removed it is not answered here",
+            )
+        )
     return _receipt(lines)
 
 

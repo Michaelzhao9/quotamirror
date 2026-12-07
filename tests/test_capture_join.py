@@ -184,3 +184,36 @@ def test_without_a_window_the_row_is_byte_identical_to_before(tmp_path):
     assert "inside" not in text
     assert "2026-03-02..2026-03-02" in text
     assert "-- prompt_unbacked" in text
+
+
+# --- the capture screen must not answer "removed" for a join that failed ----
+
+
+def test_the_capture_screen_does_not_call_a_failed_join_a_lost_day(tmp_path):
+    projects = tmp_path / "projects"
+    projects.mkdir(parents=True)
+    history = tmp_path / "history.jsonl"
+    write_history(history, [("2026-03-02", "/Users/dev/gone", 3)])
+    cache = build_cache({"2026-03-02": 100})
+
+    block = quotamirror.capture_census(cache, projects, history)
+    screen = quotamirror.render_capture(block).splitlines()
+    text = " ".join(" ".join(screen).split())
+
+    assert "no directory on disk" in text
+    assert "the store lost" not in text
+    assert "what removed it is not answered here" in text
+
+
+def test_a_removal_still_reads_as_a_loss_on_the_same_screen(tmp_path):
+    projects = tmp_path / "projects"
+    make_dir(projects, "/Users/dev/api")
+    history = tmp_path / "history.jsonl"
+    write_history(history, [("2026-03-02", "/Users/dev/api", 2)])
+    cache = build_cache({"2026-03-02": 100})
+
+    block = quotamirror.capture_census(cache, projects, history)
+    text = " ".join(quotamirror.render_capture(block).split())
+
+    assert "the store lost" in text
+    assert "no directory on disk" not in text
