@@ -9544,6 +9544,11 @@ def _quiet_days(cache, scan, min_tokens=None, tolerance=None, since=None):
         "measured_tokens": 0,
         "receipt_tokens_billed": 0,
         "receipt_tokens_in_window": 0,
+        # The row that prints a sum beside a day count has to print the count
+        # that sum divides by: the table's day count spans the whole receipt,
+        # and the sum is over the window, so the two differ whenever the window
+        # leaves a billed day out.
+        "receipt_token_days_in_window": 0,
         "transcript_tokens_in_window": 0,
         "arbitration": _quiet_meter_check(
             billed_days,
@@ -9683,6 +9688,8 @@ def _quiet_days(cache, scan, min_tokens=None, tolerance=None, since=None):
         tokens = transcript_days.get(day)
         billed = billed_days.get(day)
         payload["receipt_tokens_in_window"] += billed or 0
+        if billed is not None:
+            payload["receipt_token_days_in_window"] += 1
         if messages > 0 and tokens is not None:
             payload["days_measured"] += 1
             payload["measured_messages"] += messages
@@ -10142,10 +10149,35 @@ def render_quiet(payload):
     if payload["last_computed"]:
         lines.append(f"  computed    through {payload['last_computed']}")
     if payload["receipt_token_days"]:
-        lines.append(
-            f"  token meter {payload['receipt_token_days']} day(s) with a per-day total; "
-            f"{_fmt(payload['receipt_tokens_in_window'])} in the window"
+        days = payload["receipt_token_days"]
+        inside = payload.get("receipt_token_days_in_window") or 0
+        span = (
+            _range(*payload["receipt_span"]) if payload["receipt_span"] else "no stated span"
         )
+        if inside == days:
+            # One span, so the count and the sum may share a line: X divided by
+            # this count is this sum's daily rate.
+            lines.append(
+                f"  token meter {days} day(s) with a per-day total; "
+                f"{_fmt(payload['receipt_tokens_in_window'])} in the window"
+            )
+        elif not inside:
+            # A sum of nothing beside a count of everything is not a rate, and
+            # a printed zero under a whole-file count would be read as one.
+            lines.append(f"  token meter {days} day(s) with a per-day total over {span};")
+            lines.append(
+                "              none of them lie in the window, so it holds no receipt total"
+            )
+        else:
+            # Two spans, so each number carries its own: the table's count over
+            # the receipt's span, the sum over the window's count. Printing the
+            # table count beside the window sum invited a division that was
+            # wrong by however many billed days the window left out.
+            lines.append(f"  token meter {days} day(s) with a per-day total over {span}")
+            lines.append(
+                f"              ({inside} of them in the window); "
+                f"{_fmt(payload['receipt_tokens_in_window'])} over those {inside}"
+            )
     else:
         lines.append("  token meter absent -- the receipt states no per-day token total")
     lines.append(

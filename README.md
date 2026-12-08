@@ -378,6 +378,11 @@ whole day table, so a 26-day window could be followed by a line counting 36 days
 with two tail numbers, and no way to tell a finding from a bug. The clamp now happens once,
 on the day-keyed tables themselves, so every block below the window line counts the window it
 is printed under; the days cut away stay counted in `days_outside_window` and nowhere else.
+The `token meter` row is the one place the two spans are still both true: the table states a
+per-day total on 38 days over the receipt's whole span, and the sum is over the 24 of them
+inside the window. It prints each with its own count (`24 of them in the window`) rather than
+one count beside the other number, because the count a sum is printed next to is the count a
+reader divides by — 34,863,942,431 over 38 is 917M a day, over 24 it is 1.45B.
 `--json` names the window each axis was measured on (`arbitration.axis_window`, with
 `arbitration.axis_window_basis: declared`; both `null` when the window was computed).
 Measured on the machine this was written on, `quiet --since 2026-09-30`:
