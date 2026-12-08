@@ -1020,7 +1020,9 @@ count:
   capture     2,607 prompt(s) over 33 day(s) (2026-02-10..2026-11-11) have no
               transcript at all; 1,943 of them on 21 day(s) inside
               2026-09-30..2026-10-25; 14 prompt(s) in 2 directory name(s) with no
-              directory on disk were not counted, a failed join and not a removal
+              directory on disk were not counted, a failed join and not a removal;
+              no transcript in the store carries 2 path(s) as its own working
+              directory, so a renamed directory does not explain them
               -- prompt_unbacked
 ```
 
@@ -1030,14 +1032,25 @@ per row plus `prompts_without_records`, `prompts_without_directory`, `dirs_missi
 `unbacked_window`, `window` and the two `*_in_window` counts, so a reader never has to re-read
 either store to ask which days a figure meant.
 
+A name with no directory behind it is not left as a shrug. Every transcript record carries the
+working directory it was written in, so the census reads the first `cwd` in each transcript file and
+asks the store whether any file names the missing path. Two causes, two sentences, and the payload
+carries `absent_dirs` with `files_scanned`, `files_without_cwd` and the basis beside them:
+
+- `records_elsewhere` — the records survive under another directory name, so the join failed on the
+  name and the clause names that directory and its record count;
+- `no_record_anywhere` — no transcript in the store was ever written in that path, so a renamed or
+  moved directory does not explain the absence.
+
+A store whose files carry no `cwd` at all reports the axis `available: false` with its reason and
+the row keeps its old wording: a cause is named only where the store can be asked.
+
 What it does not answer is who removed them. Cleanup, rotation and a machine switch leave the
 same shape here, so the verdict stops at `captured and removed`, and the meter check's closing
-sentence now reads that finding rather than calling the remainder unexplained. Two cases add no
+sentence now reads that finding rather than calling the remainder unexplained. One case adds no
 clause to that sentence: a census that measured nothing (no history file, no readable prompt)
-prints `not measured` with its reason and contributes no row at all, and one that reports
-`prompt_unbacked` or `prompt_join_failed` keeps the old words, because no within-directory
-calibration exists to say how much was lost. A census that measured nothing never removes a
-sentence it cannot answer.
+prints `not measured` with its reason and contributes no row at all. A census that measured
+nothing never removes a sentence it cannot answer.
 
 ### `nested` — root and subagent scope
 

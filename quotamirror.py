@@ -11445,6 +11445,55 @@ def _corpus_days(root):
     return days, total
 
 
+def _corpus_cwds(root):
+    """working directory -> {directory name: files that carry it}, plus scope.
+
+    A project whose directory name is absent from the store has two possible
+    causes and the census is not allowed to merge them: the records may live
+    under another directory name (a renamed or moved project - the join can be
+    repaired by naming it), or no transcript may carry that working directory at
+    all (the store never held the project, so a rename explains nothing).
+
+    Every transcript record carries its own `cwd`, and all the records of one
+    file share it, so the first `cwd` in a file is the file's own answer. Files
+    that carry none are counted rather than assumed.
+    """
+    mapping = {}
+    scanned = 0
+    without = 0
+    root_path = Path(root)
+    if not root_path.exists():
+        return mapping, scanned, without
+    needle = '"cwd"'
+    for path in root_path.rglob("*.jsonl"):
+        if not path.is_file():
+            continue
+        scanned += 1
+        found = None
+        try:
+            with path.open(errors="ignore") as handle:
+                for line in handle:
+                    if needle not in line:
+                        continue
+                    try:
+                        record = json.loads(line)
+                    except ValueError:
+                        continue
+                    cwd = record.get("cwd")
+                    if isinstance(cwd, str) and cwd:
+                        found = cwd
+                        break
+        except OSError:
+            without += 1
+            continue
+        if found is None:
+            without += 1
+            continue
+        mapping.setdefault(found, {}).setdefault(path.parent.name, 0)
+        mapping[found][path.parent.name] += 1
+    return mapping, scanned, without
+
+
 def _dirs_on_disk(root):
     """The directory names that exist under the projects root.
 
@@ -11513,6 +11562,15 @@ def capture_census(cache, projects_root, history_path, window=None):
         "unbacked_window": None,
         "prompts_without_directory": 0,
         "dirs_missing": 0,
+        "absent_dirs": {
+            "available": False,
+            "basis": "first cwd in each transcript file",
+            "files_scanned": 0,
+            "files_without_cwd": 0,
+            "rows": [],
+            "counts": {"records_elsewhere": 0, "no_record_anywhere": 0},
+            "reason": None,
+        },
         "window": [str(window[0]), str(window[1])] if window else None,
         "prompts_without_records_in_window": None,
         "prompt_days_without_records_in_window": None,
@@ -11620,6 +11678,58 @@ def capture_census(cache, projects_root, history_path, window=None):
     )
     block["prompts_without_directory"] = missing_prompts
     block["dirs_missing"] = len(missing_dirs)
+    if missing_dirs:
+        # A name with no directory behind it is a failed join. Which join, and
+        # whether a rename could repair it, is a question the store can answer:
+        # every record carries the working directory it was written in.
+        cwds, scanned, without = _corpus_cwds(projects_root)
+        absent = block["absent_dirs"]
+        absent["files_scanned"] = scanned
+        absent["files_without_cwd"] = without
+        if not scanned:
+            absent["reason"] = (
+                "no transcript file in the store could be opened, so no working "
+                "directory could be read and an absent name has no cause here"
+            )
+        elif scanned == without:
+            absent["reason"] = (
+                f"none of the {_fmt(scanned)} transcript file(s) in the store "
+                "carries a working directory, so an absent directory name cannot "
+                "be told apart from a renamed one"
+            )
+        else:
+            absent["available"] = True
+            absent_rows = []
+            for row in rows:
+                if row["dir_exists"]:
+                    continue
+                holders = cwds.get(row["project"]) or {}
+                absent_rows.append(
+                    {
+                        "project": row["project"],
+                        "dir": row["dir"],
+                        "prompts": row["prompts"],
+                        "prompt_days": row["prompt_days"],
+                        "cause": (
+                            "records_elsewhere" if holders else "no_record_anywhere"
+                        ),
+                        "holders": [
+                            {
+                                "dir": name,
+                                "records": sum((corpus.get(name) or {}).values()),
+                                "days": len(corpus.get(name) or {}),
+                            }
+                            for name in sorted(holders)
+                        ],
+                    }
+                )
+            absent["rows"] = absent_rows
+            absent["counts"]["records_elsewhere"] = len(
+                [row for row in absent_rows if row["cause"] == "records_elsewhere"]
+            )
+            absent["counts"]["no_record_anywhere"] = len(
+                [row for row in absent_rows if row["cause"] == "no_record_anywhere"]
+            )
     if block["window"]:
         low, high = block["window"]
         inside = [day for day in unbacked_by_day if low <= day <= high]
@@ -11664,6 +11774,7 @@ def capture_census(cache, projects_root, history_path, window=None):
             f"none of the {len(unbacked)} project directory name(s) holding "
             "prompts exists on disk, so their missing transcripts are failed "
             "joins and removal is not claimed"
+            + _absent_cause_clause(block["absent_dirs"])
         )
     else:
         block["verdict"] = "no_hole"
@@ -12074,6 +12185,32 @@ def render_capture(payload):
                 )
             )
     lines.append("")
+    absent = payload.get("absent_dirs") or {}
+    if absent.get("rows"):
+        # A name with no directory behind it is a failed join. The records may
+        # still be there under another name, and this is where that is said.
+        for row in absent["rows"]:
+            if row["cause"] == "records_elsewhere":
+                holder = row["holders"][0]
+                detail = (
+                    f"stored under {holder['dir']} ({_fmt(holder['records'])} "
+                    "record(s)) - the name moved and the records did not"
+                )
+            else:
+                detail = (
+                    "no directory under its own name and no transcript anywhere "
+                    "in the store names this path as its working directory"
+                )
+            lines.extend(_wrap("  absent    ", f"{row['project']}: {detail}"))
+        if absent.get("files_without_cwd"):
+            lines.extend(
+                _wrap(
+                    "  scope     ",
+                    f"{_fmt(absent['files_scanned'])} file(s) read for a working "
+                    f"directory, {_fmt(absent['files_without_cwd'])} with none",
+                )
+            )
+        lines.append("")
     lines.extend(
         _wrap(
             "  billed    ",
@@ -12104,6 +12241,40 @@ def render_capture(payload):
             )
         )
     return _receipt(lines)
+
+
+def _absent_cause_clause(absent):
+    """What the store says about the names the join could not find.
+
+    Two causes, two sentences: records that sit under another directory name
+    (the join can be repaired by naming it), and paths no transcript ever
+    carried (a rename explains nothing). Nothing prints unless the axis was
+    measured, so an unreadable store reads exactly as it did before.
+    """
+    if not absent or not absent.get("available"):
+        return ""
+    elsewhere = [
+        row for row in absent.get("rows") or [] if row["cause"] == "records_elsewhere"
+    ]
+    nowhere = [
+        row for row in absent.get("rows") or [] if row["cause"] == "no_record_anywhere"
+    ]
+    text = ""
+    if elsewhere:
+        holder = elsewhere[0]["holders"][0]
+        text += (
+            f"; {len(elsewhere)} of them are stored under "
+            f"{_fit_name(holder['dir'], 40)} "
+            f"({_fmt(holder['records'])} record(s)), so the name moved and the "
+            "records did not"
+        )
+    if nowhere:
+        which = "the other " if elsewhere else ""
+        text += (
+            f"; no transcript in the store carries {which}{len(nowhere)} path(s) as "
+            "its own working directory, so a renamed directory does not explain them"
+        )
+    return text
 
 
 def _capture_line(block):
@@ -12146,13 +12317,16 @@ def _capture_line(block):
                 f"{block['dirs_missing']} directory name(s) with no directory on "
                 "disk were not counted, a failed join and not a removal"
             )
+            sentence += _absent_cause_clause(block.get("absent_dirs"))
         return _wrap("  capture    ", f"{sentence} -- prompt_unbacked")
     if block.get("verdict") == "prompt_join_failed":
         return _wrap(
             "  capture    ",
             f"none of the {block['dirs_missing']} project directory name(s) holding "
             "prompts exists on disk, so their missing transcripts are failed joins "
-            "and removal is not claimed -- prompt_join_failed",
+            "and removal is not claimed"
+            + _absent_cause_clause(block.get("absent_dirs"))
+            + " -- prompt_join_failed",
         )
     return ["  capture    every prompt day holds a transcript -- no_hole"]
 
